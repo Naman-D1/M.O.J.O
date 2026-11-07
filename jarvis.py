@@ -937,7 +937,7 @@ WAKE_ACKS = ["Yes, {t}?", "At your service, {t}.", "Listening, {t}.", "How may I
 SLEEPING = ["Sweet dreams, {t}. Putting the system to sleep.", "Nap time, {t}. Goodnight.",
             "Very good, {t}. Powering down for a nap.", "Sleep well, {t}. I'll keep the lights low."]
 TIMER_SET = ["{what}, {t}.", "Done, {t}. {what}.", "{what}. I'll shout when it's up, {t}."]
-PLAYING = ["{what} Enjoy, {t}.", "{what} Coming right up, {t}.", "{what}"]
+PLAYING = ["Playing now, {t}.", "Right away, enjoy yourself.", "Coming right up, {t}.", "Playing now. Enjoy, {t}."]
 GOODBYES = ["Very good, {t}. Standing down.", "Goodbye, {t}.", "Until next time, {t}."]
 _last_line = [""]
 
@@ -970,8 +970,10 @@ def persona_reply(name: str, args: dict, result: str) -> str:
         text = _pick(CLOSED, app=app)
     elif name == "set_timer" and result.startswith("Timer set"):
         return _pick(TIMER_SET, what=result.rstrip("."))
-    elif name == "play_media" and result.startswith(("Playing ", "Searching Spotify")):
-        return _pick(PLAYING, what=result)
+    elif name == "play_media" and result.startswith(("Playing ", "Searching Spotify", "Showing YouTube")):
+        return _pick(PLAYING)  # short and sweet: the details stay in the log, not out loud
+    elif name == "spotify_control" and result in ("Paused.", "Resuming.", "Skipping.", "Going back."):
+        return _pick(["Done, {t}.", "Right away, {t}.", "Very good, {t}."])
     elif name == "sleep_pc" and result.startswith("Putting the computer"):
         return _pick(SLEEPING)
     elif result.startswith("User declined"):
