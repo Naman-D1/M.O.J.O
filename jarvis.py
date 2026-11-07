@@ -60,7 +60,7 @@ SYSTEM_PROMPT = (
     "sir or boss (सर or बॉस in Hindi). "
     "Call a tool whenever the user asks to search the web, open an app, open a website, close an app, "
     "put the computer to sleep (sleep_pc, e.g. 'take a nap'), set, list or cancel timers, "
-    "or play a video or song (play_media). "
+    "or play a video or song (play_media), or pause / skip Spotify (spotify_control). "
     "When the user wants code or a document saved to a file, call write_code with a file name and the full task; "
     "do not paste or read out the code yourself. "
     "Use open_link only for a web address the user asked for (or a well-known site they named); never open "
@@ -699,6 +699,12 @@ def play_media(query: str, where: str = "youtube") -> str:
     if not query:
         return "I couldn't work out what to play."
     if where.lower().startswith("spot"):
+        try:  # best: really play it through the Spotify account (see spotify.py for the one-time setup)
+            import spotify
+            if spotify.linked():
+                return spotify.play(query)
+        except Exception as e:  # not linked, no Premium, no device...: fall back to opening it
+            print(f"  [play_media] spotify api: {e}")
         tid, title = _spotify_first_track(query)
         if tid:
             try:
@@ -726,6 +732,16 @@ def play_media(query: str, where: str = "youtube") -> str:
     return f"Showing YouTube results for {query}."
 
 
+def spotify_control(action: str) -> str:
+    try:
+        import spotify
+        if not spotify.linked():
+            return "Spotify isn't linked to Mojo yet. The setup is in spotify.py."
+        return spotify.control(action)
+    except Exception as e:
+        return f"I couldn't do that on Spotify: {e}"
+
+
 TOOL_FUNCTIONS = {
     "open_google_search": open_google_search,
     "open_link": open_link,
@@ -739,6 +755,7 @@ TOOL_FUNCTIONS = {
     "list_timers": list_timers,
     "cancel_timers": cancel_timers,
     "play_media": play_media,
+    "spotify_control": spotify_control,
 }
 
 _NAME_HELP = "The app or game name exactly as the user said it, e.g. notepad, chrome, or a game title"
@@ -878,6 +895,14 @@ TOOL_SCHEMAS = [
             "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "What to play, e.g. a song, artist or video title"}, "where": {"type": "string", "enum": ["youtube", "spotify"]}}, "required": ["query"]},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "spotify_control",
+            "description": "Pause, resume, skip to the next song or go back to the previous song on Spotify.",
+            "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["pause", "resume", "next", "previous"]}}, "required": ["action"]},
+        },
+    },
 ]
 
 
@@ -889,7 +914,7 @@ THINK = os.environ.get("JARVIS_THINK", "0")  # off by default: faster first word
 
 # Tools whose result is the whole answer ("Opened notepad."), so we skip the second
 # model call that would just rephrase it. This roughly halves the wait for actions.
-DIRECT_TOOLS = {"open_app", "close_app", "sleep_pc", "set_timer", "list_timers", "cancel_timers", "play_media", "open_google_search", "open_link", "write_code"}
+DIRECT_TOOLS = {"open_app", "close_app", "sleep_pc", "set_timer", "list_timers", "cancel_timers", "play_media", "spotify_control", "open_google_search", "open_link", "write_code"}
 
 # ---- personality for those instant replies (edit these lines to change how Mojo talks) ----
 # How Mojo addresses you. Override with e.g.  JARVIS_ADDRESS="sir,boss,chief"

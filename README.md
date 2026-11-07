@@ -5,7 +5,7 @@ A local, hands-free, Jarvis-style assistant for a Windows PC. It runs on your ow
 
 - Hands-free wake word, spoken replies in a calm British butler voice ("sir", "boss", a dry remark now and then)
 - Web search and reading pages, opens links and Google searches
-- Plays a YouTube video or finds a song on Spotify, sets timers (announced out loud), puts the PC to sleep when you say "take a nap"
+- Plays a YouTube video or plays a song on Spotify (with Premium), sets timers (announced out loud), puts the PC to sleep when you say "take a nap"
 - Opens and closes apps and games (Steam, Riot, Start Menu apps)
 - Game mode: goes quiet while you play so it doesn't waste your GPU, wakes when you stop
 - Writes code into real files (`.py`, `.cpp`, ...) and opens them in your editor
@@ -14,6 +14,10 @@ A local, hands-free, Jarvis-style assistant for a Windows PC. It runs on your ow
 - Optional Hindi (`--hindi`), with English as the default
 
 **Demo:** [mojo_intro.mp4](mojo_intro.mp4): Mojo introduces himself (41 s).
+
+![The Mojo hologram ball: idle, speaking, thinking, summoned](docs/ball-states.png)
+
+*The ball in four states: resting, speaking (bigger and brighter), thinking (blue), and the ring that bursts out when you call his name.*
 
 Everything marked **PERSONALISE THIS** is a place where you can make the assistant yours: its name, voice,
 personality, apps, games and look.
@@ -235,6 +239,26 @@ use Windows' *Edit environment variables for your account*, or `setx NAME "value
 - **Hide the timing lines:** `JARVIS_TIMING=0`.
 - **Context size:** `JARVIS_CTX` (default 16384; the Ollama default is too small for tool use).
 
+### Spotify: really play songs (optional, needs Premium)
+Without this, "play X on Spotify" just opens a search. With it, Mojo finds the song and starts it playing, and
+"pause", "next song" and "go back" work too. Spotify only allows playback control for **Premium** accounts.
+
+1. Go to the [Spotify developer dashboard](https://developer.spotify.com/dashboard) and create an app.
+   Set the Redirect URI to exactly `http://127.0.0.1:8888/callback` (`localhost` is rejected) and tick *Web API*.
+2. Copy the app's Client ID, then in PowerShell (venv active):
+   ```
+   setx JARVIS_SPOTIFY_CLIENT_ID "your-client-id"
+   ```
+   Open a **new** PowerShell window, then link your account once:
+   ```
+   python spotify.py login
+   python spotify.py play "blinding lights"      # test it
+   ```
+3. Restart Mojo. If Spotify isn't open on any device, Mojo starts the desktop app first.
+
+The sign-in is saved in `.spotify_token.json` (git-ignored: never share or commit it). If anything fails, Mojo
+falls back to opening the track.
+
 ---
 
 ## Troubleshooting (things that actually went wrong)
@@ -262,7 +286,8 @@ use Windows' *Edit environment variables for your account*, or `setx NAME "value
 | `face.py` | Sends state (listening / thinking / speaking) to the ball |
 | `ball.py` | The hologram overlay |
 | `mojo_tray.py` | System tray launcher and start-with-Windows |
+| `spotify.py` | Optional: real Spotify playback through your Premium account |
 | `requirements.txt` | Python packages |
-| `mojo_intro.mp4` | Demo video |
+| `mojo_intro.mp4`, `docs/` | Demo video and screenshots |
 
 Not built yet: sending WhatsApp messages.
