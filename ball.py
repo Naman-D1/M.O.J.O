@@ -65,6 +65,10 @@ def _box_blur(a, r):
 
 
 # ---------------------------------------------------------------- the renderer
+RING_SPIN = float(os.environ.get("JARVIS_RING_SPIN", "0.7"))  # equator ring speed, radians per second (negative = other way)
+OUT_SPIN = float(os.environ.get("JARVIS_OUTER_SPIN", "-0.45"))  # outermost circle speed
+
+
 class Renderer:
     """Draws the ball into an RGBA image (premultiplied alpha, transparent where there's no light)."""
 
@@ -146,6 +150,30 @@ class Renderer:
             wts.append(np.full(len(ring), 0.30, dtype=np.float32))
             hues.append(np.full(len(ring), hh, dtype=np.float32))
 
+        # --- hologram frame: its own rings, NOT tied to the sphere's spin, so they turn independently
+        def band(radius, nd, tx, rz, speed, hue, wmin, wpeak, width=0.0, nrings=1):
+            out = []
+            for j in range(nrings):
+                rr = radius + (j - (nrings - 1) / 2) * width
+                th0 = np.arange(nd) / nd * 2 * math.pi
+                th = th0 + 0.35 * (j % 2) * 2 * math.pi / nd
+                glow = wmin + wpeak * np.exp(2.4 * (np.cos(th - speed * t) - 1)) + 0.5 * wpeak * np.exp(2.4 * (np.cos(th - speed * t - 2.5) - 1))
+                p = np.stack([np.cos(th), np.sin(th), np.zeros_like(th)], axis=-1) * rr
+                p = p @ (_rot_x(tx) @ _rot_z(rz)).T
+                out.append((p.astype(np.float32), glow.astype(np.float32)))
+            for p, g in out:
+                pts.append(p); wts.append(g); hues.append(np.full(len(p), hue, dtype=np.float32))
+
+        ring_ang = t * RING_SPIN * (1.0 + 1.2 * mix + 0.8 * level)
+        out_ang = t * OUT_SPIN * (1.0 + 1.2 * mix + 0.8 * level)
+        # big equator ring: a band of dashes that spins, nods toward and away from you, with a light orbiting it
+        band(1.30, 190, 1.18 + 0.30 * math.sin(t * 0.8 + 0.6), ring_ang, 1.6, 0.80, 0.16, 0.85, width=0.035, nrings=5)
+        # outermost circle: tips and turns the opposite way
+        band(1.02, 260, 0.55 + 0.45 * math.sin(t * 0.6 + 1.0), out_ang, -0.9, 0.95, 0.16, 0.70, width=0.02, nrings=2)
+        # two inner circles facing you, counter-rotating
+        band(0.62, 150, 0.12 * math.sin(t * 0.5), -ring_ang * 1.4, 1.2, 0.70, 0.08, 0.40)
+        band(0.40, 110, 0.18 * math.sin(t * 0.7 + 1), ring_ang * 1.9, -1.5, 0.60, 0.08, 0.40)
+
         # --- shock ring: a burst that expands when the ball is summoned
         if shock > 0.01:
             th = np.linspace(0, 2 * math.pi, 200, endpoint=False)
@@ -208,8 +236,6 @@ class Renderer:
 
 
 # ---------------------------------------------------------------- the video ball (your Jarvis clips, with the rings set moving)
-RING_SPIN = float(os.environ.get("JARVIS_RING_SPIN", "0.7"))  # radians per second; negative spins the other way
-OUT_SPIN = float(os.environ.get("JARVIS_OUTER_SPIN", "-0.45"))  # outermost circle, radians per second
 OUT_LO, OUT_HI, OUT_R = 84, 104, 93  # where the outermost circle sits in the clip (pixels at 320 px)
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ball_assets")
 
