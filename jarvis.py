@@ -58,7 +58,9 @@ SYSTEM_PROMPT = (
     "Hindi replies must be written in Devanagari script, never romanised, because your voice can only pronounce "
     "Devanagari. You are the same Mojo in either language: calm, polished, a little dry, calling the user "
     "sir or boss (सर or बॉस in Hindi). "
-    "Call a tool whenever the user asks to search the web, open an app, open a website or close an app. "
+    "Call a tool whenever the user asks to search the web, open an app, open a website, close an app, "
+    "put the computer to sleep (sleep_pc, e.g. 'take a nap'), set, list or cancel timers, "
+    "or play a video or song (play_media). "
     "When the user wants code or a document saved to a file, call write_code with a file name and the full task; "
     "do not paste or read out the code yourself. "
     "Use open_link only for a web address the user asked for (or a well-known site they named); never open "
@@ -555,6 +557,175 @@ def close_app(name: str) -> str:
     return f"Asked {label} to close."
 
 
+SLEEP_DELAY = float(os.environ.get("JARVIS_SLEEP_DELAY", "5"))  # seconds, so Mojo can finish his goodnight first
+
+
+def _suspend_now():
+    try:
+        if platform.system() == "Windows":
+            import ctypes
+            # SetSuspendState(hibernate=False, force=True, disableWakeEvents=False): sleep, not hibernate
+            ctypes.windll.powrprof.SetSuspendState(0, 1, 0)
+        elif platform.system() == "Darwin":
+            subprocess.run(["pmset", "sleepnow"])
+        else:
+            subprocess.run(["systemctl", "suspend"])
+    except Exception as e:
+        print(f"  [sleep failed: {e}]")
+
+
+def sleep_pc() -> str:
+    if not ask_yes_no(f"Put the computer to sleep, {random.choice(ADDRESS)}?"):
+        return "User declined to sleep the computer."
+    threading.Timer(SLEEP_DELAY, _suspend_now).start()
+    return "Putting the computer to sleep."
+
+
+# ---------- timers ----------
+TIMERS = {}  # id -> {"label", "end", "timer"}
+_timer_id = [0]
+
+
+def _fmt_secs(n: int) -> str:
+    n = int(round(n))
+    h, rem = divmod(n, 3600)
+    m, sec = divmod(rem, 60)
+    parts = [f"{h} hour{'s' if h != 1 else ''}"] if h else []
+    if m:
+        parts.append(f"{m} minute{'s' if m != 1 else ''}")
+    if sec and not h:
+        parts.append(f"{sec} second{'s' if sec != 1 else ''}")
+    return " ".join(parts) or "0 seconds"
+
+
+def _timer_done(tid):
+    t = TIMERS.pop(tid, None)
+    if not t:
+        return
+    label = t["label"]
+    line = f"Your {label} timer is up, {random.choice(ADDRESS)}." if label else f"Your timer is up, {random.choice(ADDRESS)}."
+    print(f"\n  [timer] {line}")
+    try:
+        import winsound
+        for _ in range(2):
+            winsound.Beep(1000, 200)
+    except Exception:
+        pass
+    if SPEAKER:
+        try:
+            face_state("speaking")
+            SPEAKER.say(line)
+            SPEAKER.say(line)  # twice, in case you were away from the desk
+            SPEAKER.wait()
+        except Exception as e:
+            print(f"  [timer announce failed: {e}]")
+
+
+def set_timer(seconds: int, label: str = "") -> str:
+    try:
+        seconds = int(seconds)
+    except (TypeError, ValueError):
+        return "I couldn't work out how long that timer should be."
+    if seconds <= 0 or seconds > 24 * 3600:
+        return "I couldn't work out how long that timer should be (up to 24 hours)."
+    _timer_id[0] += 1
+    tid = _timer_id[0]
+    label = (label or "").strip()[:40]
+    th = threading.Timer(seconds, _timer_done, args=(tid,))
+    th.daemon = True
+    TIMERS[tid] = {"label": label, "end": time.time() + seconds, "timer": th}
+    th.start()
+    return f"Timer set for {_fmt_secs(seconds)}" + (f" ({label})" if label else "") + "."
+
+
+def list_timers() -> str:
+    if not TIMERS:
+        return "No timers are running."
+    bits = []
+    for t in sorted(TIMERS.values(), key=lambda t: t["end"]):
+        left = max(0, t["end"] - time.time())
+        bits.append(f"{t['label'] + ': ' if t['label'] else ''}{_fmt_secs(left)} left")
+    return "Timers: " + "; ".join(bits) + "."
+
+
+def cancel_timers(label: str = "") -> str:
+    label = (label or "").strip().lower()
+    hit = [tid for tid, t in TIMERS.items() if not label or label in t["label"].lower()]
+    for tid in hit:
+        TIMERS.pop(tid)["timer"].cancel()
+    return f"Cancelled {len(hit)} timer{'s' if len(hit) != 1 else ''}." if hit else "There was no matching timer."
+
+
+# ---------- play music / videos ----------
+_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                     "Chrome/124.0 Safari/537.36", "Accept-Language": "en-US,en;q=0.9"}
+
+
+def _youtube_first_video(query):
+    """Id and title of the first real video for a search (no account or API key needed)."""
+    try:  # 1) the YouTube results page itself, filtered to videos
+        r = requests.get("https://www.youtube.com/results", params={"search_query": query, "sp": "EgIQAQ%3D%3D"},
+                         headers=_UA, timeout=8)
+        m = re.search(r'"videoRenderer":\{"videoId":"([\w-]{11})"', r.text) or re.search(r'"videoId":"([\w-]{11})"', r.text)
+        if m:
+            t = re.search(r'"videoId":"%s".{0,1500}?"title":\{"runs":\[\{"text":"(.*?)"' % m.group(1), r.text, re.S)
+            return m.group(1), (t.group(1) if t else query)
+        print("  [play_media] youtube page had no video id (status %s)" % r.status_code)
+    except Exception as e:
+        print(f"  [play_media] youtube page failed: {e}")
+    try:  # 2) a video search through the search engine
+        for r in DDGS().videos(query, max_results=8) or []:
+            m = re.search(r"(?:youtube\.com/watch\?v=|youtu\.be/)([\w-]{11})", r.get("content") or r.get("url") or "")
+            if m:
+                return m.group(1), r.get("title") or query
+    except Exception as e:
+        print(f"  [play_media] search engine video lookup failed: {e}")
+    return None, query
+
+
+def _spotify_first_track(query):
+    try:
+        for r in DDGS().text(f"site:open.spotify.com/track {query}", max_results=6) or []:
+            m = re.search(r"open\.spotify\.com/(?:intl-[a-z]+/)?track/([A-Za-z0-9]{22})", r.get("href") or r.get("url") or "")
+            if m:
+                return m.group(1), r.get("title") or query
+    except Exception as e:
+        print(f"  [play_media] spotify lookup failed: {e}")
+    return None, query
+
+
+def play_media(query: str, where: str = "youtube") -> str:
+    query = (query or "").strip()
+    if not query:
+        return "I couldn't work out what to play."
+    if where.lower().startswith("spot"):
+        tid, title = _spotify_first_track(query)
+        if tid:
+            try:
+                if platform.system() == "Windows":
+                    os.startfile(f"spotify:track:{tid}:play")  # the Spotify app, asked to play this track
+                else:
+                    raise OSError("no spotify uri handler")
+            except Exception:
+                webbrowser.open(f"https://open.spotify.com/track/{tid}")
+            return f"Playing {title} on Spotify."
+        try:
+            if platform.system() == "Windows":
+                os.startfile("spotify:search:" + urllib.parse.quote(query))
+            else:
+                raise OSError("no spotify uri handler")
+        except Exception:
+            webbrowser.open("https://open.spotify.com/search/" + urllib.parse.quote(query))
+        return f"Searching Spotify for {query}."
+    vid, title = _youtube_first_video(query)
+    if vid:
+        print(f"  [play_media] youtube video {vid}")
+        webbrowser.open(f"https://www.youtube.com/watch?v={vid}&autoplay=1")  # a video page starts playing by itself
+        return f"Playing {title} on YouTube."
+    webbrowser.open("https://www.youtube.com/results?search_query=" + urllib.parse.quote(query))
+    return f"Showing YouTube results for {query}."
+
+
 TOOL_FUNCTIONS = {
     "open_google_search": open_google_search,
     "open_link": open_link,
@@ -563,6 +734,11 @@ TOOL_FUNCTIONS = {
     "write_code": write_code,
     "open_app": open_app,
     "close_app": close_app,
+    "sleep_pc": sleep_pc,
+    "set_timer": set_timer,
+    "list_timers": list_timers,
+    "cancel_timers": cancel_timers,
+    "play_media": play_media,
 }
 
 _NAME_HELP = "The app or game name exactly as the user said it, e.g. notepad, chrome, or a game title"
@@ -661,6 +837,47 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "sleep_pc",
+            "description": "Put the user's computer to sleep. Use when the user says to take a nap, go to sleep, "
+                           "sleep the computer or put the PC to sleep.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_timer",
+            "description": "Start a countdown timer that Mojo announces out loud when it ends. Convert the spoken duration to seconds yourself (20 minutes = 1200).",
+            "parameters": {"type": "object", "properties": {"seconds": {"type": "integer", "description": "Length in seconds"}, "label": {"type": "string", "description": "Optional name, e.g. 'study' or 'pasta'"}}, "required": ["seconds"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_timers",
+            "description": "Say which timers are running and how long is left.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_timers",
+            "description": "Cancel a timer by name, or all timers if no name is given.",
+            "parameters": {"type": "object", "properties": {"label": {"type": "string", "description": "Optional timer name"}}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "play_media",
+            "description": "Play a video on YouTube or search for music on Spotify. Use for 'play X', 'put on X on YouTube', 'play X on Spotify'. Default is YouTube.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "What to play, e.g. a song, artist or video title"}, "where": {"type": "string", "enum": ["youtube", "spotify"]}}, "required": ["query"]},
+        },
+    },
 ]
 
 
@@ -672,7 +889,7 @@ THINK = os.environ.get("JARVIS_THINK", "0")  # off by default: faster first word
 
 # Tools whose result is the whole answer ("Opened notepad."), so we skip the second
 # model call that would just rephrase it. This roughly halves the wait for actions.
-DIRECT_TOOLS = {"open_app", "close_app", "open_google_search", "open_link", "write_code"}
+DIRECT_TOOLS = {"open_app", "close_app", "sleep_pc", "set_timer", "list_timers", "cancel_timers", "play_media", "open_google_search", "open_link", "write_code"}
 
 # ---- personality for those instant replies (edit these lines to change how Mojo talks) ----
 # How Mojo addresses you. Override with e.g.  JARVIS_ADDRESS="sir,boss,chief"
@@ -690,6 +907,10 @@ LINKED = ["Opening {site}, {t}.", "Pulling up {site}, {t}.", "Right away, {t}. {
 SNAPPY = ["Try not to break anything.", "Efficient as always.", "Another day, another window.",
           "I do enjoy being useful.", "Bold choice, if I may say so."]
 WAKE_ACKS = ["Yes, {t}?", "At your service, {t}.", "Listening, {t}.", "How may I help, {t}?"]
+SLEEPING = ["Sweet dreams, {t}. Putting the system to sleep.", "Nap time, {t}. Goodnight.",
+            "Very good, {t}. Powering down for a nap.", "Sleep well, {t}. I'll keep the lights low."]
+TIMER_SET = ["{what}, {t}.", "Done, {t}. {what}.", "{what}. I'll shout when it's up, {t}."]
+PLAYING = ["{what} Enjoy, {t}.", "{what} Coming right up, {t}.", "{what}"]
 GOODBYES = ["Very good, {t}. Standing down.", "Goodbye, {t}.", "Until next time, {t}."]
 _last_line = [""]
 
@@ -720,6 +941,12 @@ def persona_reply(name: str, args: dict, result: str) -> str:
         app = result[len("Asked "):-len(" to close.")]
         app = app.title() if app.islower() else app
         text = _pick(CLOSED, app=app)
+    elif name == "set_timer" and result.startswith("Timer set"):
+        return _pick(TIMER_SET, what=result.rstrip("."))
+    elif name == "play_media" and result.startswith(("Playing ", "Searching Spotify")):
+        return _pick(PLAYING, what=result)
+    elif name == "sleep_pc" and result.startswith("Putting the computer"):
+        return _pick(SLEEPING)
     elif result.startswith("User declined"):
         return f"Understood, {random.choice(ADDRESS)}. Standing down."
     elif result.startswith(("Failed", "Could not", "No running", "I couldn't work")):

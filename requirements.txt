@@ -1,0 +1,10 @@
+# Mojo: install inside a Python 3.12 virtual environment
+faster-whisper
+kokoro-onnx
+sounddevice
+numpy
+psutil
+pywin32; sys_platform == "win32"
+ddgs
+requests
+PySide6-Essentials

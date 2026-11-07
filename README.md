@@ -5,12 +5,15 @@ A local, hands-free, Jarvis-style assistant for a Windows PC. It runs on your ow
 
 - Hands-free wake word, spoken replies in a calm British butler voice ("sir", "boss", a dry remark now and then)
 - Web search and reading pages, opens links and Google searches
+- Plays a YouTube video or finds a song on Spotify, sets timers (announced out loud), puts the PC to sleep when you say "take a nap"
 - Opens and closes apps and games (Steam, Riot, Start Menu apps)
 - Game mode: goes quiet while you play so it doesn't waste your GPU, wakes when you stop
 - Writes code into real files (`.py`, `.cpp`, ...) and opens them in your editor
 - A transparent Jarvis-style hologram ball that appears only when you call its name
 - System tray launcher that can start with Windows
 - Optional Hindi (`--hindi`), with English as the default
+
+**Demo:** [mojo_intro.mp4](mojo_intro.mp4): Mojo introduces himself (41 s).
 
 Everything marked **PERSONALISE THIS** is a place where you can make the assistant yours: its name, voice,
 personality, apps, games and look.
@@ -46,7 +49,7 @@ cd M.O.J.O
 py -3.12 -m venv venv
 .\venv\Scripts\activate
 python -m pip install --upgrade pip
-pip install faster-whisper kokoro-onnx sounddevice numpy psutil pywin32 ddgs requests PySide6-Essentials
+pip install -r requirements.txt
 ```
 
 If `py -3.12` says it can't find 3.12, install Python 3.12 from python.org first. You do **not** need to remove your
@@ -241,7 +244,6 @@ use Windows' *Edit environment variables for your account*, or `setx NAME "value
 | `pip install` fails building `av`, or no matching `onnxruntime` / `kokoro-onnx` | You're on a too-new Python. Use a 3.12 venv (step 2) |
 | `ModuleNotFoundError: No module named 'PySide6'` | You ran it outside the venv. Run `.\venv\Scripts\python.exe ...` |
 | `TypeError ... unexpected keyword argument 'game_check'` | Old copy of `voice.py`. Replace all the `.py` files together |
-| `FileNotFoundError ... gold.mp4`, or hundreds of `could not be broadcast` errors | `ball_assets` is missing, or has an original full-size video instead of the 320x320 files. Re-copy all three files |
 | It talks Hindi as text but stays silent | Update to the current `voice.py` (Devanagari is now spoken) |
 | It answers to random conversation | Keep `JARVIS_FOLLOWUP` at 0 and pick a name that isn't a common word |
 | It won't respond while recording a video on the same machine | Screen recorders can take over the microphone; use a separate mic or record without audio |
@@ -254,11 +256,13 @@ use Windows' *Edit environment variables for your account*, or `setx NAME "value
 
 | File | Purpose |
 |---|---|
-| `jarvis.py` | The assistant: model, tools, personality, app catalog, game mode |
+| `jarvis.py` | The assistant: model, tools (apps, web, code, timers, media, sleep), personality, game mode |
 | `voice.py` | Microphone, wake word, speech recognition and speech |
 | `gamemode.py` | Detects running and fullscreen games |
 | `face.py` | Sends state (listening / thinking / speaking) to the ball |
 | `ball.py` | The hologram overlay |
 | `mojo_tray.py` | System tray launcher and start-with-Windows |
+| `requirements.txt` | Python packages |
+| `mojo_intro.mp4` | Demo video |
 
 Not built yet: sending WhatsApp messages.
