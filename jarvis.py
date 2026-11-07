@@ -674,6 +674,7 @@ def _youtube_first_video(query):
     except Exception as e:
         print(f"  [play_media] youtube page failed: {e}")
     try:  # 2) a video search through the search engine
+        from ddgs import DDGS
         for r in DDGS().videos(query, max_results=8) or []:
             m = re.search(r"(?:youtube\.com/watch\?v=|youtu\.be/)([\w-]{11})", r.get("content") or r.get("url") or "")
             if m:
@@ -685,6 +686,7 @@ def _youtube_first_video(query):
 
 def _spotify_first_track(query):
     try:
+        from ddgs import DDGS
         for r in DDGS().text(f"site:open.spotify.com/track {query}", max_results=6) or []:
             m = re.search(r"open\.spotify\.com/(?:intl-[a-z]+/)?track/([A-Za-z0-9]{22})", r.get("href") or r.get("url") or "")
             if m:
