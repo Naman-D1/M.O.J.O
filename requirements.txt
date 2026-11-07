@@ -8,3 +8,5 @@ pywin32; sys_platform == "win32"
 ddgs
 requests
 PySide6-Essentials
+rapidocr-onnxruntime
+pillow

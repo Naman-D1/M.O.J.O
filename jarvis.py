@@ -60,7 +60,8 @@ SYSTEM_PROMPT = (
     "sir or boss (सर or बॉस in Hindi). "
     "Call a tool whenever the user asks to search the web, open an app, open a website, close an app, "
     "put the computer to sleep (sleep_pc, e.g. 'take a nap'), set, list or cancel timers, "
-    "or play a video or song (play_media), or pause / skip Spotify (spotify_control). "
+    "or play a video or song (play_media), or pause / skip Spotify (spotify_control), "
+    "or read the screen (read_screen: call it, then give a short spoken summary of what it returned). "
     "When the user wants code or a document saved to a file, call write_code with a file name and the full task; "
     "do not paste or read out the code yourself. "
     "Use open_link only for a web address the user asked for (or a well-known site they named); never open "
@@ -744,6 +745,68 @@ def spotify_control(action: str) -> str:
         return f"I couldn't do that on Spotify: {e}"
 
 
+# ---------- read the screen ----------
+_vision = [None]
+_ocr = [None]
+
+
+def _screen_image():
+    from PIL import ImageGrab
+    img = ImageGrab.grab().convert("RGB")  # the main screen, right now; nothing is saved to disk
+    if max(img.size) > 1920:
+        k = 1920 / max(img.size)
+        img = img.resize((int(img.width * k), int(img.height * k)))
+    return img
+
+
+def _model_sees_images() -> bool:
+    if _vision[0] is None:
+        try:
+            r = requests.post(OLLAMA_URL.replace("/api/chat", "/api/show"), json={"model": MODEL}, timeout=5)
+            _vision[0] = "vision" in (r.json().get("capabilities") or [])
+        except Exception:
+            _vision[0] = False
+    return _vision[0]
+
+
+def read_screen(focus: str = "") -> str:
+    try:
+        img = _screen_image()
+    except Exception as e:
+        return f"I couldn't capture the screen: {e}"
+    if _model_sees_images():  # best: let the model look at the picture itself
+        try:
+            import base64, io
+            buf = io.BytesIO()
+            img.save(buf, "PNG")
+            ask = "Read the text on this screenshot and describe what is on screen, briefly and accurately."
+            if focus:
+                ask += f" Focus on: {focus}."
+            r = requests.post(OLLAMA_URL, json={"model": MODEL, "stream": False, "think": False,
+                                                "messages": [{"role": "user", "content": ask, "images": [base64.b64encode(buf.getvalue()).decode()]}],
+                                                "options": {"num_ctx": 8192}}, timeout=90)
+            txt = (r.json().get("message", {}).get("content") or "").strip()
+            if txt:
+                return "What is on the screen: " + txt[:5000]
+        except Exception as e:
+            print(f"  [read_screen] vision failed, using OCR: {e}")
+    try:  # otherwise read the text with OCR, which works with any model
+        import numpy as np
+        if _ocr[0] is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr[0] = RapidOCR()
+        res, _ = _ocr[0](np.array(img)[:, :, ::-1])
+    except ImportError:
+        return "Reading the screen needs one more package:  pip install rapidocr-onnxruntime"
+    except Exception as e:
+        return f"I couldn't read the screen: {e}"
+    if not res:
+        return "I couldn't find any readable text on the screen."
+    lines = sorted(res, key=lambda r: (round(sum(p[1] for p in r[0]) / 4 / 18), r[0][0][0]))
+    text = "\n".join(r[1] for r in lines)
+    return "Text on the screen:\n" + text[:5000]
+
+
 TOOL_FUNCTIONS = {
     "open_google_search": open_google_search,
     "open_link": open_link,
@@ -758,6 +821,7 @@ TOOL_FUNCTIONS = {
     "cancel_timers": cancel_timers,
     "play_media": play_media,
     "spotify_control": spotify_control,
+    "read_screen": read_screen,
 }
 
 _NAME_HELP = "The app or game name exactly as the user said it, e.g. notepad, chrome, or a game title"
@@ -903,6 +967,15 @@ TOOL_SCHEMAS = [
             "name": "spotify_control",
             "description": "Pause, resume, skip to the next song or go back to the previous song on Spotify.",
             "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["pause", "resume", "next", "previous"]}}, "required": ["action"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_screen",
+            "description": "Look at the user's screen right now and return its text. Use for 'read my screen', 'summarise this page', "
+                           "'what does this say', 'what am I looking at'. Then answer from the result, briefly.",
+            "parameters": {"type": "object", "properties": {"focus": {"type": "string", "description": "Optional: what to pay attention to"}}},
         },
     },
 ]

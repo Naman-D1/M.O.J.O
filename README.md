@@ -8,6 +8,7 @@ A local, hands-free, Jarvis-style assistant for a Windows PC. It runs on your ow
 - Plays a YouTube video or plays a song on Spotify (with Premium), sets timers (announced out loud), puts the PC to sleep when you say "take a nap"
 - Opens and closes apps and games (Steam, Riot, Start Menu apps)
 - Game mode: goes quiet while you play so it doesn't waste your GPU, wakes when you stop
+- Reads your screen and summarises it ("Mojo, summarise this page"): uses the model's vision if it has it, otherwise OCR. Only looks when you ask; nothing is saved
 - Writes code into real files (`.py`, `.cpp`, ...) and opens them in your editor
 - A transparent Jarvis-style hologram ball that appears only when you call its name
 - System tray launcher that can start with Windows
