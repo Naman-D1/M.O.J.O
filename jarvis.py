@@ -1213,9 +1213,57 @@ def describe_catalog(full=False) -> str:
     return ("Known: " if not full else "") + (", ".join(lines) if not full else "\n".join(lines))
 
 
+# ---------- clean shutdown (Windows shutting down, tray quitting, Ctrl+Break) ----------
+def _graceful_exit(*_):
+    """Stop talking, release the face, and leave immediately, so nothing is mid-use when the process ends."""
+    try:
+        if SPEAKER:
+            SPEAKER.stop()
+    except Exception:
+        pass
+    try:
+        if FACE:
+            FACE.close()
+    except Exception:
+        pass
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+    os._exit(0)  # skip the slow interpreter teardown that races with audio and model threads
+
+
+_console_handler = []
+
+
+def install_shutdown_handlers():
+    import signal
+    for name in ("SIGTERM", "SIGBREAK", "SIGINT"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _graceful_exit)
+            except (ValueError, OSError):
+                pass
+    if platform.system() == "Windows":  # also window-close, log-off and shutdown events
+        try:
+            import ctypes
+            HandlerRoutine = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
+
+            def handler(event):
+                if event in (2, 5, 6):  # CTRL_CLOSE, CTRL_LOGOFF, CTRL_SHUTDOWN
+                    _graceful_exit()
+                return 0
+            _console_handler.append(HandlerRoutine(handler))  # keep a reference alive
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(_console_handler[0], True)
+        except Exception:
+            pass
+
+
 def main():
     if "--bench" in sys.argv:
         return bench()
+    install_shutdown_handlers()
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     global HANDS_FREE, SPEAKER, voice_module, FACE, CONVO
     CONVO = messages

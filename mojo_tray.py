@@ -13,6 +13,7 @@ Settings (environment variables, optional):
 """
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -139,7 +140,7 @@ class Tray:
         if self.proc and self.proc.poll() is None:
             return
         cmd = [_python_exe(), "-u", os.path.join(HERE, "jarvis.py")] + ARGS
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # the group lets us ask it to stop politely
         logf = open(LOG, "a", encoding="utf-8", errors="replace")
         logf.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} starting: {' '.join(cmd)}\n")
         logf.flush()
@@ -150,11 +151,17 @@ class Tray:
 
     def stop(self):
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()  # jarvis.py closes its ball and releases the mic
-            try:
-                self.proc.wait(timeout=6)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
+            try:  # ask Mojo to shut down cleanly first (stop speaking, release mic, close the ball)...
+                if os.name == "nt":
+                    self.proc.send_signal(signal.CTRL_BREAK_EVENT)
+                else:
+                    self.proc.terminate()
+                self.proc.wait(timeout=2.5)
+            except Exception:  # ...and only force it if it doesn't leave quickly (Windows won't wait long at shutdown)
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
         self.proc = None
 
     def poll(self):
