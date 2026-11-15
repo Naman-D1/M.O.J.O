@@ -772,6 +772,8 @@ def _model_sees_images() -> bool:
 def read_screen(focus: str = "") -> str:
     try:
         img = _screen_image()
+    except ImportError:
+        return "Reading the screen needs two packages that aren't installed yet:  pip install pillow rapidocr-onnxruntime"
     except Exception as e:
         return f"I couldn't capture the screen: {e}"
     if _model_sees_images():  # best: let the model look at the picture itself
