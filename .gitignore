@@ -7,3 +7,4 @@ generated_code/
 .env
 ball_assets/
 .spotify_token.json
+mojo_settings.json

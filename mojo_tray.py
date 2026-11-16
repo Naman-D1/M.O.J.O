@@ -2,7 +2,8 @@
 Mojo in the system tray: starts with Windows, runs hidden (no terminal window), controlled from the tray icon.
 
     python mojo_tray.py                 # start it now (an orange dot appears in the tray, near the clock)
-    right-click the dot  ->  Pause / Resume / Restart / Open log / Start with Windows / Quit
+    right-click the dot  ->  Pause / Resume / Restart / Colour / Shape / Follow-up listening / Open log /
+                             Start with Windows / Quit
 
 Pause stops Mojo completely (microphone and GPU are released); Resume brings him back.
 Game mode still works by itself when running: Mojo sleeps while you play and wakes when you stop.
@@ -12,6 +13,7 @@ Settings (environment variables, optional):
     MOJO_ARGS     what to start jarvis.py with, default "--listen --face"   (add --hindi if you want it)
 """
 
+import json
 import os
 import signal
 import subprocess
@@ -20,7 +22,7 @@ import time
 import urllib.request
 
 from PySide6.QtCore import QLockFile, QTimer, QDir
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPixmap, QRadialGradient
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -28,6 +30,50 @@ LOG = os.path.join(HERE, "mojo.log")
 ARGS = os.environ.get("MOJO_ARGS", "--listen --face").split()
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "Mojo"
+SETTINGS = os.path.join(HERE, "mojo_settings.json")  # choices made in this menu; ball.py and jarvis.py read it
+FOLLOWUP_SECONDS = 3
+STATES = [("listening", "Listening"), ("thinking", "Thinking"), ("speaking", "Speaking"), ("idle", "Idle")]
+SHAPE_NAMES = {"ball": "Ball", "hologram": "Hologram ball", "crystal": "Crystal", "dodecahedron": "Dodecahedron"}
+
+
+def ball_shape():
+    """(shapes to offer, the one in use now) - taken from ball.py."""
+    shapes, now = list(SHAPE_NAMES), "ball"
+    try:
+        import ball
+        shapes, now = list(ball.SHAPES), ball.SHAPE
+    except Exception:
+        pass
+    chosen = load_settings().get("shape")
+    return shapes, chosen if chosen in shapes else now
+
+
+def load_settings():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(d):
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, SETTINGS)  # swapped in whole, so the ball never reads a half-written file
+
+
+def ball_colors():
+    """(colour names to offer, the colour each state has now) - taken from ball.py's colour panel."""
+    names, now = ["original", "gold", "arc", "emerald", "crimson", "violet", "pink", "white"], {}
+    try:
+        import ball
+        names, now = list(ball.PALETTE), dict(ball.STATE_COLOR)
+    except Exception:
+        pass
+    now.update({k: v for k, v in (load_settings().get("colors") or {}).items() if isinstance(v, str)})
+    return names, now
 
 
 def _python_exe():
@@ -115,6 +161,39 @@ class Tray:
         self.toggle.triggered.connect(self.on_toggle)
         restart = QAction("Restart")
         restart.triggered.connect(self.restart)
+        self.shapes = QMenu("Shape")
+        self.shape_group = QActionGroup(self.shapes)
+        self.shape_group.setExclusive(True)
+        shapes, shape_now = ball_shape()
+        for sh in shapes:
+            a = self.shapes.addAction(SHAPE_NAMES.get(sh, sh.capitalize()))
+            a.setCheckable(True)
+            a.setData(sh)
+            a.setChecked(sh == shape_now)
+            self.shape_group.addAction(a)
+        self.shape_group.triggered.connect(self.on_shape)
+        self.colors = QMenu("Colour")
+        self.color_groups = {}
+        names, now = ball_colors()
+        for key, label in [("all", "Everything")] + STATES:
+            sub = self.colors.addMenu(label)
+            group = QActionGroup(sub)
+            group.setExclusive(True)
+            for n in names:
+                a = sub.addAction(n.capitalize())
+                a.setCheckable(key != "all")
+                a.setData((key, n))
+                group.addAction(a)
+                if key != "all" and now.get(key) == n:
+                    a.setChecked(True)
+            group.triggered.connect(self.on_color)
+            self.color_groups[key] = group
+            if key == "all":
+                self.colors.addSeparator()
+        self.follow = QAction(f"Follow-up listening ({FOLLOWUP_SECONDS}s)")
+        self.follow.setCheckable(True)
+        self.follow.setChecked(float(load_settings().get("followup_seconds") or 0) > 0)
+        self.follow.toggled.connect(self.on_follow)
         log = QAction("Open log")
         log.triggered.connect(lambda: QDesktopServices.openUrl(f"file:///{LOG.replace(os.sep, '/')}"))
         self.auto = QAction("Start with Windows")
@@ -123,8 +202,14 @@ class Tray:
         self.auto.toggled.connect(self.on_auto)
         quit_ = QAction("Quit Mojo")
         quit_.triggered.connect(self.quit)
-        for a in (self.status, None, self.toggle, restart, log, self.auto, None, quit_):
-            menu.addSeparator() if a is None else menu.addAction(a)
+        for a in (self.status, None, self.toggle, restart, None, self.colors, self.shapes, self.follow, None, log, self.auto, None, quit_):
+            if a is None:
+                menu.addSeparator()
+            elif isinstance(a, QMenu):
+                menu.addMenu(a)
+            else:
+                menu.addAction(a)
+        self.keep = (restart, log, quit_)  # hold on to these, or Qt drops them from the menu
         self.menu = menu
         self.tray.setContextMenu(menu)
         self.tray.setToolTip("Mojo")
@@ -209,6 +294,42 @@ class Tray:
         self.toggle.setText("Pause Mojo")
         self.stop()
         self.poll()
+
+    def on_color(self, action):
+        key, name = action.data()
+        d = load_settings()
+        colors = d.get("colors") if isinstance(d.get("colors"), dict) else {}
+        for st, _ in STATES:
+            if key in ("all", st):
+                colors[st] = name
+        d["colors"] = colors
+        try:
+            save_settings(d)  # the ball notices within a second and shows the new colour
+        except OSError as e:
+            self.tray.showMessage("Mojo", f"Couldn't save the colour: {e}", QSystemTrayIcon.Warning, 6000)
+            return
+        for st, _ in STATES:  # keep the ticks in the other submenus in step
+            for a in self.color_groups[st].actions():
+                a.setChecked(a.data()[1] == colors.get(st))
+
+    def on_shape(self, action):
+        d = load_settings()
+        d["shape"] = action.data()
+        try:
+            save_settings(d)  # the ball notices within a second and shows the new shape
+        except OSError as e:
+            self.tray.showMessage("Mojo", f"Couldn't save the shape: {e}", QSystemTrayIcon.Warning, 6000)
+
+    def on_follow(self, on):
+        d = load_settings()
+        d["followup_seconds"] = FOLLOWUP_SECONDS if on else 0
+        try:
+            save_settings(d)
+        except OSError as e:
+            self.tray.showMessage("Mojo", f"Couldn't save the setting: {e}", QSystemTrayIcon.Warning, 6000)
+            return
+        if not self.paused:
+            self.restart()  # Mojo reads this when he starts
 
     def on_auto(self, on):
         try:

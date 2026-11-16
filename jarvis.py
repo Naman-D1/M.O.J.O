@@ -1008,6 +1008,7 @@ CODED_OPEN = ["Done, {t}. {file} is saved and open in your editor.", "{file} is 
 LINKED = ["Opening {site}, {t}.", "Pulling up {site}, {t}.", "Right away, {t}. {site} is on screen."]
 SNAPPY = ["Try not to break anything.", "Efficient as always.", "Another day, another window.",
           "I do enjoy being useful.", "Bold choice, if I may say so."]
+FOLLOWUP_CHAIN = int(os.environ.get("JARVIS_FOLLOWUP_CHAIN", "5"))  # most follow-ups in a row before he needs his name again
 WAKE_ACKS = ["Yes, {t}?", "At your service, {t}.", "Listening, {t}.", "How may I help, {t}?"]
 SLEEPING = ["Sweet dreams, {t}. Putting the system to sleep.", "Nap time, {t}. Goodnight.",
             "Very good, {t}. Powering down for a nap.", "Sleep well, {t}. I'll keep the lights low."]
@@ -1301,7 +1302,19 @@ def main():
         print(f"Ball: {FACE.open_window()}")
         if speaker:
             speaker.face = FACE
-    followup = False        # True only if JARVIS_FOLLOWUP is set: one reply without the name
+    followup = False        # True while Mojo listens for a follow-up: one request without the name
+    chain = 0               # follow-ups answered in a row
+    if hands_free:  # follow-up listening can be switched on from the tray menu (kept in mojo_settings.json)
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mojo_settings.json"), encoding="utf-8") as f:
+                secs = float(json.load(f).get("followup_seconds") or 0)
+            if secs > 0:
+                voice.FOLLOWUP_SECONDS, voice.FOLLOWUP_ALWAYS = secs, True
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        if voice.FOLLOWUP_SECONDS > 0:
+            print(f"Follow-up listening is on: {voice.FOLLOWUP_SECONDS:g}s after "
+                  f"{'every answer' if voice.FOLLOWUP_ALWAYS else 'a question from me'}, no name needed.")
     global GUARD
     guard = GameGuard() if (hands_free and GAME_MODE) else None
     GUARD = guard
@@ -1323,7 +1336,7 @@ def main():
 
     while True:
         try:
-            face_state("idle")
+            face_state("listening" if (hands_free and followup) else "idle")  # the ball stays up while he waits for a follow-up
             if hands_free:
                 from_followup = followup
                 if followup:
@@ -1332,7 +1345,7 @@ def main():
                     on_wake=wake, followup=followup,
                     game_check=guard.check if guard else None)
                 if user is None:  # the follow-up window passed without a word
-                    followup = False
+                    followup, chain = False, 0
                     print("  [waiting for the wake word...]")
                     continue
                 print(f"you (heard)> {user}")
@@ -1396,7 +1409,8 @@ def main():
             if TIMING:
                 print(f"  [timing] request to finished reply: {time.time() - t_turn:.1f}s")
             asked = messages[-1].get("content", "").rstrip().endswith("?")  # did Mojo just ask you something?
-            followup = (hands_free and voice.FOLLOWUP_SECONDS > 0 and not from_followup  # never chained
+            chain = chain + 1 if from_followup else 0
+            followup = (hands_free and voice.FOLLOWUP_SECONDS > 0 and chain < FOLLOWUP_CHAIN  # so a TV can't keep him going forever
                         and (asked or voice.FOLLOWUP_ALWAYS))
         except requests.exceptions.ConnectionError:
             print("Can't reach Ollama. Is it running? (ollama serve)")

@@ -15,6 +15,11 @@ Settings (environment variables, all optional):
     JARVIS_BALL_POS       bottom-right (default), bottom-left, top-right, top-left, center
     JARVIS_BALL_LINGER    seconds it stays after Mojo finishes, default 2.5
     JARVIS_BALL_QUALITY   low, medium (default) or high: fewer or more light streaks
+    JARVIS_BALL_SHAPE     ball, hologram, crystal or dodecahedron (see SHAPE in the colour panel)
+    JARVIS_BALL_COLOR     one colour for every state (a PALETTE name or #rrggbb); overrides STATE_COLOR below
+
+Colours and shape: right-click Mojo's tray icon > Colour / Shape (changes show at once), or edit the COLOUR PANEL just
+below the imports. A choice made from the tray is kept in mojo_settings.json and wins over the panel.
 """
 
 import json
@@ -25,6 +30,122 @@ import threading
 import time
 
 import numpy as np
+
+# ================================================================ COLOUR PANEL
+# Change Mojo's colours here, save the file, and restart Mojo from the tray (or run: python ball.py --demo).
+#
+# 1. PALETTE: the colours you can pick from, as (red, green, blue), each from 0 to 1. Add your own lines.
+#    "original" means "leave the ball exactly as it was drawn" (gold, and blue while thinking).
+PALETTE = {
+    "original": None,
+    "gold":     (1.00, 0.62, 0.10),
+    "arc":      (0.30, 0.75, 1.00),
+    "emerald":  (0.30, 1.00, 0.62),
+    "crimson":  (1.00, 0.22, 0.18),
+    "violet":   (0.62, 0.45, 1.00),
+    "pink":     (1.00, 0.35, 0.70),
+    "white":    (1.00, 1.00, 1.00),
+}
+
+# 2. STATE_COLOR: which colour Mojo wears in each state. Use a PALETTE name or a hex code like "#33ffaa".
+STATE_COLOR = {
+    "idle":      "original",   # just after he finishes, before he fades away
+    "listening": "emerald",    # he heard his name and is listening to you
+    "thinking":  "original",   # working on the answer (original = the blue clip)
+    "speaking":  "original",   # talking
+}
+
+# 3. SHAPE: what Mojo looks like.
+#    "ball"     = your video ball (needs the ball_assets folder; without it you get the hologram)
+#    "hologram" = the generated ball of light streaks
+#    "crystal"  = a six-sided crystal with hexagonal rings; only its inner crystal swells when he speaks
+#    "dodecahedron" = twelve five-sided faces with soft edges and hexagonal rings; behaves like the crystal
+SHAPE = "ball"
+SHAPES = ("ball", "hologram", "crystal", "dodecahedron")
+
+# 4. Extras
+COLOR_FADE = 6.0        # how quickly one colour melts into the next (higher = faster)
+LISTEN_PULSE = 0.025    # how much the ball gently pulses while listening (0 = off)
+RIPPLE = True           # the burst of rings when he hears his name
+RIPPLE_RINGS = 3        # how many rings in the burst
+RIPPLE_SECONDS = 1.1    # how long the burst lasts
+RIPPLE_COLOR = None     # None = same colour as the ball; or a PALETTE name / hex code
+# ================================================================ end of the colour panel
+
+FORCE_COLOR = os.environ.get("JARVIS_BALL_COLOR", "").strip() or None
+if os.environ.get("JARVIS_BALL_SHAPE", "").strip().lower() in SHAPES:
+    SHAPE = os.environ["JARVIS_BALL_SHAPE"].strip().lower()
+SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mojo_settings.json")  # written by the tray menu
+STATES = ("listening", "thinking", "speaking", "idle")
+
+
+def load_colors():
+    """Take the colours and shape chosen in the tray menu (mojo_settings.json), if any. Returns the states whose
+    colour changed."""
+    global SHAPE
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            data = json.load(f)
+        chosen = data.get("colors") or {}
+        if data.get("shape") in SHAPES:
+            SHAPE = data["shape"]
+    except (OSError, ValueError, AttributeError):
+        return []
+    changed = []
+    for st in STATES:
+        c = chosen.get(st) if isinstance(chosen, dict) else None
+        if isinstance(c, str) and c != STATE_COLOR.get(st):
+            STATE_COLOR[st] = c
+            changed.append(st)
+    return changed
+
+
+load_colors()
+
+
+def _rgb(c):
+    """PALETTE name, '#rrggbb' or (r, g, b)  ->  float array, or None for 'original'. Unknown names count as original."""
+    if c is None:
+        return None
+    if isinstance(c, str):
+        key = c.strip().lower()
+        if key in PALETTE:
+            c = PALETTE[key]
+            if c is None:
+                return None
+        elif key.startswith("#") and len(key) == 7:
+            try:
+                c = tuple(int(key[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+            except ValueError:
+                return None
+        else:
+            print(f"ball: unknown colour {c!r}, using the original", file=sys.stderr)
+            return None
+    try:
+        v = np.clip(np.array(c, dtype=np.float32).reshape(3), 0.0, 1.0)
+    except (TypeError, ValueError):
+        return None
+    return v if v.max() > 0.02 else None
+
+
+def _recolor(rgb, tint, amt):
+    """Shift a picture (height x width x 3, values 0..1) towards a tint. The white-hot highlights stay white and
+    the brightness stays the same; only the coloured part of the light changes hue."""
+    if tint is None or amt <= 0.004:
+        return rgb
+    hi = rgb.max(axis=2, keepdims=True)
+    lo = rgb.min(axis=2, keepdims=True)
+    new = lo + (hi - lo) * (tint / max(float(tint.max()), 1e-3))
+    return rgb + (new - rgb) * min(1.0, float(amt))
+
+
+def _ripple_steps(shock):
+    """(progress 0..1, strength) of every ring in the burst that is on screen right now."""
+    n = max(1, int(RIPPLE_RINGS))
+    gap = 0.18
+    p0 = (1.0 - shock) * (1.0 + gap * (n - 1))
+    return [(p0 - gap * k, (1.0 - (p0 - gap * k)) ** 1.2 * (1.0 - 0.22 * k)) for k in range(n) if 0.0 < p0 - gap * k <= 1.0]
+
 
 # ---------------------------------------------------------------- colours
 GOLD = [(0.00, (1.00, 0.28, 0.02)), (0.40, (1.00, 0.52, 0.05)), (0.75, (1.00, 0.78, 0.20)), (1.00, (1.00, 0.92, 0.55))]
@@ -118,7 +239,7 @@ class Renderer:
         d2 = ((xx - size / 2) ** 2 + (yy - size / 2) ** 2) / (0.5 * size) ** 2
         self.haze = np.exp(-d2 / (2 * 0.30 ** 2))[..., None].astype(np.float32)
 
-    def render(self, t, spin, scale=1.0, level=0.0, mix=0.0, fade=1.0, shock=0.0):
+    def render(self, t, spin, scale=1.0, level=0.0, mix=0.0, fade=1.0, shock=0.0, tint=None, tint_amt=0.0):
         S, K = self.size, self.K
         tilt = 0.42 + 0.10 * math.sin(t * 0.31)
         R_rim = _rot_x(tilt) @ _rot_y(spin)
@@ -177,11 +298,12 @@ class Renderer:
         # --- shock ring: a burst that expands when the ball is summoned
         if shock > 0.01:
             th = np.linspace(0, 2 * math.pi, 200, endpoint=False)
-            ring = np.stack([np.cos(th), np.sin(th), np.zeros_like(th)], axis=-1) * (1.0 + (1 - shock) * 0.55)
-            ring = (ring @ _rot_x(1.25).T).astype(np.float32)
-            pts.append(ring)
-            wts.append(np.full(len(ring), 0.9 * shock, dtype=np.float32))
-            hues.append(np.full(len(ring), 0.95, dtype=np.float32))
+            for p, strength in _ripple_steps(shock):
+                ring = np.stack([np.cos(th), np.sin(th), np.zeros_like(th)], axis=-1) * (1.0 + p * 0.55)
+                ring = (ring @ _rot_x(1.25).T).astype(np.float32)
+                pts.append(ring)
+                wts.append(np.full(len(ring), 0.9 * strength, dtype=np.float32))
+                hues.append(np.full(len(ring), 0.95, dtype=np.float32))
 
         # --- core: points spiral faster the closer they are to the centre
         a_core = t * 2.2 / (0.25 + self.core_r) + self.phase[: len(self.core_r)]
@@ -191,10 +313,12 @@ class Renderer:
         wts.append(np.full(len(core), 0.8 + 0.8 * level, dtype=np.float32))
         hues.append(self.core_hue)
 
-        pos = np.concatenate(pts)
-        w = np.concatenate(wts)
-        hue = np.concatenate(hues)
+        return self._draw(np.concatenate(pts), np.concatenate(wts), np.concatenate(hues), scale, mix, fade, tint, tint_amt,
+                          gain=1 + 0.9 * level)
 
+    def _draw(self, pos, w, hue, scale, mix, fade, tint, tint_amt, gain=1.0, haze=0.16):
+        """Turn points of light (position, brightness, colour 0..1) into the glowing picture."""
+        S = self.size
         # --- project with a little perspective
         z = pos[:, 2]
         persp = 3.2 / (3.2 - z * 0.85)
@@ -202,7 +326,7 @@ class Renderer:
         X = S / 2 + pos[:, 0] * persp * radius_px
         Y = S / 2 - pos[:, 1] * persp * radius_px
         depth = np.clip((z + 1.2) / 2.4, 0, 1)
-        w = w * (0.20 + 0.80 * depth ** 1.25) * (1 + 0.9 * level)
+        w = w * (0.20 + 0.80 * depth ** 1.25) * gain
 
         col = (1 - mix) * _ramp(GOLD, hue) + mix * _ramp(ICE, hue)
         col *= w[:, None]
@@ -226,13 +350,354 @@ class Renderer:
 
         tight = _box_blur(_box_blur(img, 1), 1)
         wide = _box_blur(_box_blur(img, max(2, S // 40)), max(2, S // 40))
-        tint = (1 - mix) * np.array([1.0, 0.45, 0.06], dtype=np.float32) + mix * np.array([0.1, 0.45, 1.0], dtype=np.float32)
-        acc = 0.70 * img + 1.05 * tight + 1.70 * wide + 0.16 * self.haze * tint
-        rgb = 1.0 - np.exp(-1.75 * acc)
+        haze_col = (1 - mix) * np.array([1.0, 0.45, 0.06], dtype=np.float32) + mix * np.array([0.1, 0.45, 1.0], dtype=np.float32)
+        acc = 0.70 * img + 1.05 * tight + 1.70 * wide + haze * self.haze * haze_col
+        rgb = _recolor(1.0 - np.exp(-1.75 * acc), tint, tint_amt)
         alpha = rgb.max(axis=2, keepdims=True)
         out = np.concatenate([rgb, alpha], axis=2) * float(fade)
         return np.ascontiguousarray((out * 255).astype(np.uint8))
 
+
+# ---------------------------------------------------------------- the crystal (a hexagonal bipyramid)
+def _hexagon(th, r):
+    """Points on a flat hexagon outline (z = 0) of corner radius r, at angles th."""
+    k = math.pi / 3
+    rr = r * math.cos(k / 2) / np.cos((th % k) - k / 2)
+    return np.stack([np.cos(th) * rr, np.sin(th) * rr, np.zeros_like(th)], axis=-1)
+
+
+class CrystalRenderer(Renderer):
+    """A hexagonal bipyramid made of light: streaks glide around its six-sided contours and up its edges,
+    a smaller crystal counter-rotates inside, and bands of nested hexagonal rings turn around it."""
+
+    RAD, TOP = 0.80, 1.18   # equator corner radius, height of each tip
+    # ring bands: (radius, hexagons in the band, gap between them, tilt, spin speed, precession speed, dashes per hexagon)
+    BANDS = [(1.02, 4, 0.030, 1.30, 0.55, 0.16, 150), (1.20, 6, 0.028, 0.50, -0.40, -0.22, 170), (1.37, 4, 0.026, -0.85, 0.30, 0.12, 190)]
+
+    def __init__(self, size=288, quality=1.0, seed=7):
+        super().__init__(size, quality, seed)
+        rng = np.random.default_rng(seed)
+        a = np.arange(6) * math.pi / 3
+        self.eq = np.stack([np.cos(a) * self.RAD, np.zeros(6), np.sin(a) * self.RAD], axis=1).astype(np.float32)
+        n = int(900 * quality)  # streaks that travel around the six-sided contours
+        self.c_sign = rng.choice([-1.0, 1.0], n).astype(np.float32)
+        self.c_h = np.sqrt(rng.uniform(0.02, 1.0, n)).astype(np.float32)
+        self.c_h[rng.random(n) < 0.12] = 1.0  # some run along the equator itself
+        self.c_q = rng.uniform(0, 6, n).astype(np.float32)
+        self.c_om = (rng.uniform(0.12, 0.55, n) * np.where(rng.random(n) < 0.8, self.c_sign, -self.c_sign)).astype(np.float32)
+        self.c_len = rng.uniform(0.25, 1.1, n).astype(np.float32)
+        self.c_hue = rng.beta(2.2, 1.6, n).astype(np.float32)
+        self.c_gain = rng.uniform(0.6, 1.4, n).astype(np.float32)
+        self.c_ph = rng.uniform(0, 2 * math.pi, n).astype(np.float32)
+        m = int(400 * quality)  # streaks that climb from the equator to the tips
+        self.m_sign = rng.choice([-1.0, 1.0], m).astype(np.float32)
+        self.m_q = rng.uniform(0, 6, m).astype(np.float32)
+        snap = rng.random(m) < 0.55
+        self.m_q[snap] = np.round(self.m_q[snap]) % 6  # most of them run along the real edges
+        self.m_h = rng.uniform(0, 1, m).astype(np.float32)
+        self.m_om = rng.uniform(-0.30, 0.30, m).astype(np.float32)
+        self.m_len = rng.uniform(0.10, 0.34, m).astype(np.float32)
+        self.m_hue = rng.beta(2.0, 1.4, m).astype(np.float32)
+        self.m_gain = rng.uniform(0.7, 1.5, m).astype(np.float32)
+        # the frame: every edge drawn as a fine line of dots
+        e = np.linspace(0, 1, 34, endpoint=False)
+        qs = np.concatenate([i + e for i in range(6)])
+        self.f_eq = (np.ones_like(qs), np.ones_like(qs), qs)
+        hs = np.linspace(0.0, 1.0, 40)
+        self.f_up = [(np.full(40, s), hs, np.full(40, float(i))) for i in range(6) for s in (1.0, -1.0)]
+        # facet lines: faint six-sided contours and mid-face lines, like the cuts of a gem
+        fq = np.concatenate([i + np.linspace(0, 1, 16, endpoint=False) for i in range(6)])
+        lv = np.array([0.2, 0.4, 0.6, 0.8])
+        self.g_sign = np.repeat([1.0, -1.0], len(lv) * len(fq))
+        self.g_h = np.tile(np.repeat(lv, len(fq)), 2)
+        self.g_q = np.tile(fq, 2 * len(lv))
+        mh = np.linspace(0.05, 1.0, 22)
+        self.g2_sign = np.repeat([1.0, -1.0], 6 * len(mh))
+        self.g2_h = np.tile(mh, 12)
+        self.g2_q = np.tile(np.repeat(np.arange(6) + 0.5, len(mh)), 2)
+        # motes of light drifting inside
+        nm = int(170 * quality)
+        self.mo_sign = rng.choice([-1.0, 1.0], nm)
+        self.mo_h = rng.uniform(0.15, 1.0, nm)
+        self.mo_q = rng.uniform(0, 6, nm)
+        self.mo_in = rng.uniform(0.25, 0.9, nm).astype(np.float32)  # how far in from the surface
+        self.mo_ph = rng.uniform(0, 2 * math.pi, nm)
+        # a small crystal's frame, for the satellites that ride the rings
+        se = np.linspace(0, 1, 7)
+        self.sat = np.concatenate([self.surf(np.ones(7), np.ones(7), i + se) for i in range(6)]
+                                  + [self.surf(np.full(7, sg), se, np.full(7, float(i))) for i in range(6) for sg in (1.0, -1.0)]).astype(np.float32)
+        self.ring_clock, self.last_t = 0.0, 0.0
+
+    def surf(self, sign, h, q):
+        """A point on the crystal: h = 0 at a tip, 1 at the equator; q runs 0..6 around the six sides."""
+        i = np.floor(q).astype(np.int64) % 6
+        fr = (q - np.floor(q))[..., None]
+        base = self.eq[i] * (1 - fr) + self.eq[(i + 1) % 6] * fr
+        p = base * h[..., None]
+        p[..., 1] = sign * self.TOP * (1 - h)
+        return p
+
+    def render(self, t, spin, scale=1.0, level=0.0, mix=0.0, fade=1.0, shock=0.0, tint=None, tint_amt=0.0):
+        K = self.K
+        scale = scale / (1 + 0.32 * level)  # the window no longer swells with his voice: only the inner crystal does
+        dt, self.last_t = min(0.2, max(0.0, t - self.last_t)), t
+        self.ring_clock += dt * (1.0 + 1.6 * mix + 3.2 * level)  # the rings speed up while he thinks, and more when he speaks
+        rc = self.ring_clock
+        tilt = 0.40 + 0.10 * math.sin(t * 0.31)
+        view = _rot_x(tilt)
+        R_body = view @ _rot_y(spin)
+        R_in = _rot_x(tilt * 0.6 + 0.5) @ _rot_y(-spin * 1.7)
+        k = (np.arange(K) / (K - 1) - 0.5)[None, :]
+        taper = np.sin(np.pi * (np.arange(K) + 0.5) / K)[None, :]
+        pts, wts, hues = [], [], []
+
+        # --- contour streaks
+        q = (self.c_q + self.c_om * t)[:, None] + k * self.c_len[:, None]
+        P = self.surf(self.c_sign[:, None] * np.ones_like(q), self.c_h[:, None] * np.ones_like(q), q)
+        tw = 0.78 + 0.22 * np.sin(t * (2.0 + self.c_gain) + self.c_ph)
+        w = (self.c_gain * tw)[:, None] * taper * 0.60
+        body_p, body_w, body_h = [P.reshape(-1, 3)], [w.reshape(-1)], [np.repeat(self.c_hue, K)]
+        # --- climbing streaks
+        h = ((self.m_h + self.m_om * t) % 1.0)[:, None] + k * self.m_len[:, None]
+        h = np.clip(h, 0.0, 1.0)
+        P = self.surf(self.m_sign[:, None] * np.ones_like(h), h, self.m_q[:, None] * np.ones_like(h))
+        body_p.append(P.reshape(-1, 3)); body_w.append(((self.m_gain)[:, None] * taper * 0.62).reshape(-1)); body_h.append(np.repeat(self.m_hue, K))
+        # --- the frame, with light pulsing along it
+        s_, h_, q_ = self.f_eq
+        body_p.append(self.surf(s_, h_, q_)); body_w.append(0.20 + 0.45 * np.exp(2.5 * (np.cos(q_ * math.pi / 3 - t * 1.4) - 1))); body_h.append(np.full(len(q_), 0.88))
+        for j, (s_, h_, q_) in enumerate(self.f_up):
+            body_p.append(self.surf(s_, h_, q_)); body_w.append(0.20 + 0.50 * np.exp(3.0 * (np.cos(h_ * 2 * math.pi - t * 1.7 - j * 1.05) - 1))); body_h.append(np.full(len(h_), 0.90))
+        # --- facet lines
+        gw = 0.085 + 0.10 * np.exp(3.0 * (np.cos(self.g_q * math.pi / 3 * 2 + self.g_h * 5 - t * 0.9) - 1))
+        body_p.append(self.surf(self.g_sign, self.g_h, self.g_q)); body_w.append(gw); body_h.append(np.full(len(gw), 0.55))
+        body_p.append(self.surf(self.g2_sign, self.g2_h, self.g2_q)); body_w.append(np.full(len(self.g2_h), 0.075)); body_h.append(np.full(len(self.g2_h), 0.5))
+        bp = np.concatenate(body_p).astype(np.float32)
+        bw = np.concatenate(body_w).astype(np.float32)
+        bh = np.concatenate(body_h).astype(np.float32)
+        pts.append(bp @ R_body.T); wts.append(bw); hues.append(bh)
+        # bright corners
+        corners = np.concatenate([self.eq, [[0, self.TOP, 0], [0, -self.TOP, 0]]]).astype(np.float32)
+        pts.append(np.repeat(corners, 5, axis=0) @ R_body.T); wts.append(np.full(40, 0.55, dtype=np.float32)); hues.append(np.full(40, 0.98, dtype=np.float32))
+        # a fine axis of light through the two tips
+        ay = np.linspace(-1.42, 1.42, 90)
+        axis = np.stack([np.zeros(90), ay, np.zeros(90)], axis=1).astype(np.float32)
+        pts.append(axis @ R_body.T); wts.append((0.10 + 0.30 * np.exp(4.0 * (np.cos(ay * 2.2 - t * 2.0) - 1))).astype(np.float32)); hues.append(np.full(90, 0.92, dtype=np.float32))
+        # motes drifting around inside
+        mh = (self.mo_h + 0.05 * np.sin(t * 0.7 + self.mo_ph))
+        mp = self.surf(self.mo_sign, np.clip(mh, 0.05, 1.0), self.mo_q + 0.15 * t) * self.mo_in[:, None]
+        pts.append((mp @ R_body.T).astype(np.float32)); wts.append((0.30 * (0.5 + 0.5 * np.sin(t * 2.3 + self.mo_ph * 3)) ** 2).astype(np.float32)); hues.append(np.full(len(mp), 0.85, dtype=np.float32))
+        # --- a smaller crystal inside, turning the other way
+        sel = slice(0, len(bp), 3)
+        bloom = 1.0 + 0.62 * level  # ...this is the part that swells and brightens with his voice
+        pts.append((bp[sel] * 0.43 * bloom) @ R_in.T); wts.append(bw[sel] * 1.25 * (1 + 1.5 * level)); hues.append(np.clip(bh[sel] + 0.1, 0, 1))
+
+        # --- bands of nested hexagonal rings, each turning and tipping by itself
+        for b, (rad, count, gap, tx, spd, prec, nd) in enumerate(self.BANDS):
+            Rb = view @ _rot_y(prec * rc + b * 2.1) @ _rot_x(tx + 0.22 * math.sin(t * 0.7 + b * 1.7)) @ _rot_z(spd * rc)
+            th = np.arange(nd) / nd * 2 * math.pi
+            for j in range(count):
+                rr = rad + (j - (count - 1) / 2) * gap
+                thj = th + (j % 2) * math.pi / nd
+                glow = 0.21 + 0.70 * np.exp(2.6 * (np.cos(thj - t * (1.3 if b % 2 == 0 else -1.0) - j * 0.25) - 1)) \
+                    + 0.35 * np.exp(2.6 * (np.cos(thj - t * (1.3 if b % 2 == 0 else -1.0) - j * 0.25 - 2.6) - 1))
+                dash = np.where((np.arange(nd) // 4 + j) % 5 == 0, 0.25, 1.0)  # small gaps, so each line reads as a dashed ring
+                pts.append((_hexagon(thj, rr) @ Rb.T).astype(np.float32)); wts.append((glow * dash).astype(np.float32))
+                hues.append(np.full(nd, 0.70 + 0.08 * b + 0.03 * j, dtype=np.float32))
+            # bright nodes at the six corners, joined by short struts across the band
+            ca = np.repeat(np.arange(6) * math.pi / 3, 9)
+            cr = np.tile(np.linspace(rad - (count - 1) / 2 * gap - 0.02, rad + (count - 1) / 2 * gap + 0.02, 9), 6)
+            strut = np.stack([np.cos(ca) * cr, np.sin(ca) * cr, np.zeros_like(ca)], axis=1)
+            pts.append((strut @ Rb.T).astype(np.float32)); wts.append(np.full(54, 0.42, dtype=np.float32)); hues.append(np.full(54, 0.97, dtype=np.float32))
+            # a tiny crystal riding the band
+            sa = rc * (0.9 if b % 2 == 0 else -0.7) + b * 2.0
+            centre = np.array([math.cos(sa) * rad, math.sin(sa) * rad, 0.0], dtype=np.float32)
+            sat = (self.sat * 0.085) @ _rot_y(t * 2.0 + b).T + centre
+            pts.append((sat @ Rb.T).astype(np.float32)); wts.append(np.full(len(sat), 0.50, dtype=np.float32)); hues.append(np.full(len(sat), 0.93, dtype=np.float32))
+
+        # --- wake ripple: hexagons spreading out
+        if shock > 0.01:
+            th = np.linspace(0, 2 * math.pi, 240, endpoint=False)
+            for p, strength in _ripple_steps(shock):
+                pts.append((_hexagon(th + 0.5, 0.95 + p * 0.50) @ _rot_x(0.25).T).astype(np.float32))
+                wts.append(np.full(240, 0.9 * strength, dtype=np.float32)); hues.append(np.full(240, 0.95, dtype=np.float32))
+
+        # --- swirling core (same as the ball's)
+        a_core = t * 2.2 / (0.25 + self.core_r) + self.phase[: len(self.core_r)]
+        cc = self.core_dir * self.core_r[:, None]
+        core = np.stack([cc[:, 0] * np.cos(a_core) - cc[:, 2] * np.sin(a_core), cc[:, 1], cc[:, 0] * np.sin(a_core) + cc[:, 2] * np.cos(a_core)], axis=1)
+        pts.append((core * bloom @ R_in.T).astype(np.float32)); wts.append(np.full(len(core), 0.8 + 1.6 * level, dtype=np.float32)); hues.append(self.core_hue)
+        # no all-over brightening with his voice (gain stays 1): the inner crystal carries it
+        return self._draw(np.concatenate(pts), np.concatenate(wts), np.clip(np.concatenate(hues), 0, 1), scale, mix, fade, tint, tint_amt,
+                          haze=0.12)
+
+
+
+# ---------------------------------------------------------------- the dodecahedron (twelve five-sided faces)
+def _polygon(th, r, n):
+    """Points on a flat regular n-sided outline (z = 0) of corner radius r, at angles th."""
+    k = 2 * math.pi / n
+    rr = r * math.cos(k / 2) / np.cos((th % k) - k / 2)
+    return np.stack([np.cos(th) * rr, np.sin(th) * rr, np.zeros_like(th)], axis=-1)
+
+
+def _dodecahedron(radius):
+    """(20 corners, 30 edges as index pairs, 12 faces as rings of 5 corner indices)"""
+    p = (1 + 5 ** 0.5) / 2
+    v = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+    for a in (-1 / p, 1 / p):
+        for b in (-p, p):
+            v += [(0, a, b), (a, b, 0), (b, 0, a)]
+    v = np.array(v, dtype=np.float64)
+    d = np.linalg.norm(v[:, None] - v[None], axis=2)
+    edges = [(i, j) for i in range(20) for j in range(i + 1, 20) if abs(d[i, j] - 2 / p) < 1e-6]
+    faces = []
+    for n in [(0, s1, s2 * p) for s1 in (-1, 1) for s2 in (-1, 1)] + [(s1, s2 * p, 0) for s1 in (-1, 1) for s2 in (-1, 1)] \
+            + [(s2 * p, 0, s1) for s1 in (-1, 1) for s2 in (-1, 1)]:
+        n = np.array(n) / np.linalg.norm(n)
+        idx = np.argsort(v @ n)[-5:]
+        c = v[idx].mean(0)
+        u = v[idx[0]] - c
+        u /= np.linalg.norm(u)
+        w = np.cross(n, u)
+        ang = np.arctan2((v[idx] - c) @ w, (v[idx] - c) @ u)
+        faces.append(idx[np.argsort(ang)])
+    return (v / math.sqrt(3) * radius).astype(np.float32), edges, np.array(faces)
+
+
+class DodecaRenderer(Renderer):
+    """A pentagonal dodecahedron made of light: streaks circle each five-sided face and run out along its spokes,
+    a smaller one counter-rotates inside, and bands of nested hexagonal rings turn around it."""
+
+    RAD = 0.97
+    # ring bands: (radius, hexagons in the band, gap, tilt, spin speed, precession speed, dashes per hexagon)
+    BANDS = [(1.15, 4, 0.028, 1.30, 0.55, 0.16, 160), (1.28, 6, 0.026, 0.50, -0.40, -0.22, 180), (1.40, 3, 0.026, -0.85, 0.30, 0.12, 190)]
+
+    def __init__(self, size=288, quality=1.0, seed=5):
+        super().__init__(size, quality, seed)
+        rng = np.random.default_rng(seed)
+        self.v, self.edges, self.faces = _dodecahedron(self.RAD)
+        self.fv = self.v[self.faces]                      # (12, 5, 3) corners of each face, in order
+        self.fc = self.fv.mean(1)                         # (12, 3) face centres
+        n = int(950 * quality)  # streaks circling the faces
+        self.c_f = rng.integers(0, 12, n)
+        self.c_h = np.sqrt(rng.uniform(0.03, 1.0, n)).astype(np.float32)
+        self.c_h[rng.random(n) < 0.14] = 1.0  # a good share run along the real edges
+        self.c_q = rng.uniform(0, 5, n).astype(np.float32)
+        self.c_om = (rng.uniform(0.12, 0.5, n) * np.where(self.c_f % 2 == 0, 1, -1) * np.where(rng.random(n) < 0.85, 1, -1)).astype(np.float32)
+        self.c_len = rng.uniform(0.2, 0.9, n).astype(np.float32)
+        self.c_hue = rng.beta(2.2, 1.6, n).astype(np.float32)
+        self.c_gain = rng.uniform(0.6, 1.4, n).astype(np.float32)
+        self.c_ph = rng.uniform(0, 2 * math.pi, n).astype(np.float32)
+        m = int(130 * quality)  # streaks running along the spokes, centre of a face to a corner
+        self.m_f = rng.integers(0, 12, m)
+        self.m_q = rng.integers(0, 5, m).astype(np.float32)
+        self.m_h = rng.uniform(0, 1, m).astype(np.float32)
+        self.m_om = rng.uniform(-0.28, 0.28, m).astype(np.float32)
+        self.m_len = rng.uniform(0.12, 0.34, m).astype(np.float32)
+        self.m_hue = rng.beta(2.0, 1.4, m).astype(np.float32)
+        self.m_gain = rng.uniform(0.6, 1.3, m).astype(np.float32)
+        # the frame: all 30 edges as fine lines of dots
+        e = np.linspace(0, 1, 24)[:, None]
+        self.frame = np.concatenate([self.v[i] * (1 - e) + self.v[j] * e for i, j in self.edges]).astype(np.float32)
+        # soft edges: each edge is a faint line with a loose haze of dots around it, not one hard bright line
+        self.frame_soft = (np.tile(self.frame, (3, 1)) + rng.normal(0, 0.016, (len(self.frame) * 3, 3))).astype(np.float32)
+        self.frame_ph = np.concatenate([np.linspace(0, 1, 24) * 2 * math.pi + k * 0.9 for k in range(len(self.edges))])
+        # facet lines: an inner pentagon and five spokes on every face
+        q = np.concatenate([i + np.linspace(0, 1, 9, endpoint=False) for i in range(5)])
+        f = np.repeat(np.arange(12), len(q))
+        self.g_in = self.surf(f, np.full(len(f), 0.5, dtype=np.float32), np.tile(q, 12)).astype(np.float32)
+        hh = np.linspace(0.08, 0.95, 9)
+        f = np.repeat(np.arange(12), 5 * len(hh))
+        self.g_sp = self.surf(f, np.tile(hh, 60).astype(np.float32), np.tile(np.repeat(np.arange(5.0), len(hh)), 12)).astype(np.float32)
+        self.g_ph = rng.uniform(0, 2 * math.pi, len(self.g_in))
+        nm = int(170 * quality)  # motes drifting inside
+        d = rng.normal(size=(nm, 3))
+        self.mo = (d / np.linalg.norm(d, axis=1, keepdims=True) * rng.uniform(0.25, 0.8, (nm, 1))).astype(np.float32)
+        self.mo_ph = rng.uniform(0, 2 * math.pi, nm)
+        e = np.linspace(0, 1, 5)[:, None]
+        self.sat = np.concatenate([self.v[i] * (1 - e) + self.v[j] * e for i, j in self.edges]).astype(np.float32)
+        self.ring_clock, self.last_t = 0.0, 0.0
+
+    def surf(self, f, h, q):
+        """A point on face f: h = 0 at the middle of the face, 1 on its edge; q runs 0..5 around its five sides."""
+        i = np.floor(q).astype(np.int64) % 5
+        fr = (q - np.floor(q))[..., None]
+        rim = self.fv[f, i] * (1 - fr) + self.fv[f, (i + 1) % 5] * fr
+        c = self.fc[f]
+        return c + (rim - c) * h[..., None]
+
+    def render(self, t, spin, scale=1.0, level=0.0, mix=0.0, fade=1.0, shock=0.0, tint=None, tint_amt=0.0):
+        K = self.K
+        scale = scale / (1 + 0.32 * level)  # nothing swells with his voice except the inner one
+        dt, self.last_t = min(0.2, max(0.0, t - self.last_t)), t
+        self.ring_clock += dt * (1.0 + 1.6 * mix + 3.2 * level)
+        rc = self.ring_clock
+        tilt = 0.40 + 0.10 * math.sin(t * 0.31)
+        view = _rot_x(tilt)
+        R_body = view @ _rot_y(spin) @ _rot_z(0.32 + 0.12 * math.sin(t * 0.23))
+        R_in = _rot_x(tilt * 0.6 + 0.5) @ _rot_y(-spin * 1.7)
+        k = (np.arange(K) / (K - 1) - 0.5)[None, :]
+        taper = np.sin(np.pi * (np.arange(K) + 0.5) / K)[None, :]
+        pts, wts, hues = [], [], []
+
+        q = (self.c_q + self.c_om * t)[:, None] + k * self.c_len[:, None]
+        P = self.surf(np.repeat(self.c_f[:, None], K, 1), self.c_h[:, None] * np.ones_like(q), q)
+        tw = 0.78 + 0.22 * np.sin(t * (2.0 + self.c_gain) + self.c_ph)
+        bp, bw, bh = [P.reshape(-1, 3)], [((self.c_gain * tw)[:, None] * taper * 0.58).reshape(-1)], [np.repeat(self.c_hue, K)]
+        h = np.clip(((self.m_h + self.m_om * t) % 1.0)[:, None] + k * self.m_len[:, None], 0.0, 1.0)
+        P = self.surf(np.repeat(self.m_f[:, None], K, 1), h, self.m_q[:, None] * np.ones_like(h))
+        bp.append(P.reshape(-1, 3)); bw.append((self.m_gain[:, None] * taper * 0.50).reshape(-1)); bh.append(np.repeat(self.m_hue, K))
+        pulse = np.exp(2.0 * (np.cos(self.frame_ph - t * 1.3) - 1))  # a slow, wide swell of light along each edge
+        bp.append(self.frame); bw.append(0.13 + 0.20 * pulse); bh.append(np.full(len(self.frame), 0.80))
+        bp.append(self.frame_soft); bw.append(np.tile(0.050 + 0.075 * pulse, 3)); bh.append(np.full(len(self.frame_soft), 0.68))
+        bp.append(self.g_in); bw.append(0.08 + 0.10 * np.exp(3.0 * (np.cos(self.g_ph - t * 0.9) - 1))); bh.append(np.full(len(self.g_in), 0.55))
+        bp.append(self.g_sp); bw.append(np.full(len(self.g_sp), 0.035)); bh.append(np.full(len(self.g_sp), 0.5))
+        bp, bw, bh = np.concatenate(bp).astype(np.float32), np.concatenate(bw).astype(np.float32), np.concatenate(bh).astype(np.float32)
+        rot = bp @ R_body.T
+        front = 0.16 + 0.84 * np.clip(rot[:, 2] / self.RAD * 0.75 + 0.5, 0, 1) ** 1.6  # the far side stays faint, so the near faces read clearly
+        pts.append(rot); wts.append(bw * front); hues.append(bh)
+        pts.append(np.repeat(self.v, 4, axis=0) @ R_body.T); wts.append(np.full(80, 0.26, dtype=np.float32)); hues.append(np.full(80, 0.90, dtype=np.float32))
+        mo = self.mo @ _rot_y(t * 0.15).T
+        pts.append((mo @ R_body.T).astype(np.float32)); wts.append((0.30 * (0.5 + 0.5 * np.sin(t * 2.3 + self.mo_ph * 3)) ** 2).astype(np.float32)); hues.append(np.full(len(mo), 0.85, dtype=np.float32))
+        # the smaller one inside: this is the part that swells and brightens with his voice
+        bloom = 1.0 + 0.62 * level
+        sel = slice(0, len(bp), 3)
+        rin = (bp[sel] * 0.42 * bloom) @ R_in.T
+        fin = 0.25 + 0.75 * np.clip(rin[:, 2] / (self.RAD * 0.42 * bloom) * 0.75 + 0.5, 0, 1) ** 1.4
+        pts.append(rin); wts.append(bw[sel] * 1.45 * fin * (1 + 1.5 * level)); hues.append(np.clip(bh[sel] + 0.1, 0, 1))
+
+        for b, (rad, count, gap, tx, spd, prec, nd) in enumerate(self.BANDS):
+            Rb = view @ _rot_y(prec * rc + b * 2.1) @ _rot_x(tx + 0.22 * math.sin(t * 0.7 + b * 1.7)) @ _rot_z(spd * rc)
+            th = np.arange(nd) / nd * 2 * math.pi
+            for j in range(count):
+                rr = rad + (j - (count - 1) / 2) * gap
+                thj = th + (j % 2) * math.pi / nd
+                sp = t * (1.3 if b % 2 == 0 else -1.0) + j * 0.25
+                glow = 0.21 + 0.70 * np.exp(2.6 * (np.cos(thj - sp) - 1)) + 0.35 * np.exp(2.6 * (np.cos(thj - sp - 2.6) - 1))
+                dash = np.where((np.arange(nd) // 4 + j) % 5 == 0, 0.25, 1.0)
+                pts.append((_polygon(thj, rr, 6) @ Rb.T).astype(np.float32)); wts.append((glow * dash).astype(np.float32))
+                hues.append(np.full(nd, 0.70 + 0.08 * b + 0.03 * j, dtype=np.float32))
+            ca = np.repeat(np.arange(6) * math.pi / 3, 9)
+            cr = np.tile(np.linspace(rad - (count - 1) / 2 * gap - 0.02, rad + (count - 1) / 2 * gap + 0.02, 9), 6)
+            strut = np.stack([np.cos(ca) * cr, np.sin(ca) * cr, np.zeros_like(ca)], axis=1)
+            pts.append((strut @ Rb.T).astype(np.float32)); wts.append(np.full(54, 0.42, dtype=np.float32)); hues.append(np.full(54, 0.97, dtype=np.float32))
+            sa = rc * (0.9 if b % 2 == 0 else -0.7) + b * 2.0
+            centre = np.array([math.cos(sa) * rad, math.sin(sa) * rad, 0.0], dtype=np.float32)
+            sat = (self.sat * 0.075) @ _rot_y(t * 2.0 + b).T + centre
+            pts.append((sat @ Rb.T).astype(np.float32)); wts.append(np.full(len(sat), 0.42, dtype=np.float32)); hues.append(np.full(len(sat), 0.93, dtype=np.float32))
+
+        if shock > 0.01:  # wake ripple: pentagons spreading out
+            th = np.linspace(0, 2 * math.pi, 240, endpoint=False)
+            for p, strength in _ripple_steps(shock):
+                pts.append((_polygon(th + math.pi / 2, 1.0 + p * 0.45, 5) @ (_rot_x(0.25) @ _rot_z(math.pi / 2 - 0.0)).T).astype(np.float32))
+                wts.append(np.full(240, 0.9 * strength, dtype=np.float32)); hues.append(np.full(240, 0.95, dtype=np.float32))
+
+        a_core = t * 2.2 / (0.25 + self.core_r) + self.phase[: len(self.core_r)]
+        cc = self.core_dir * self.core_r[:, None]
+        core = np.stack([cc[:, 0] * np.cos(a_core) - cc[:, 2] * np.sin(a_core), cc[:, 1], cc[:, 0] * np.sin(a_core) + cc[:, 2] * np.cos(a_core)], axis=1)
+        pts.append((core * bloom @ R_in.T).astype(np.float32)); wts.append(np.full(len(core), 0.8 + 1.6 * level, dtype=np.float32)); hues.append(self.core_hue)
+        return self._draw(np.concatenate(pts), np.concatenate(wts), np.clip(np.concatenate(hues), 0, 1), scale, mix, fade, tint, tint_amt,
+                          haze=0.12)
 
 
 # ---------------------------------------------------------------- the video ball (your Jarvis clips, with the rings set moving)
@@ -313,7 +778,7 @@ class VideoRenderer:
         outer = self.outq[tag][:, np.clip(idx, 0, OUT_HI - OUT_LO)].transpose(1, 2, 0) * (arcs * ok)[..., None]
         return body + ring + outer
 
-    def render(self, t, spin, scale=1.0, level=0.0, mix=0.0, fade=1.0, shock=0.0):
+    def render(self, t, spin, scale=1.0, level=0.0, mix=0.0, fade=1.0, shock=0.0, tint=None, tint_amt=0.0):
         dt, self.last_t = max(0.0, t - self.last_t), t
         self.clock += dt * (1.0 + 1.1 * mix + 0.7 * level)
         self.ring_ang += dt * RING_SPIN * (1.0 + 1.2 * mix + 0.8 * level)
@@ -330,12 +795,18 @@ class VideoRenderer:
             layer = (dyn + self._still(tag, t, ph)) * wt
             out = layer if out is None else out + layer
         out *= (1.0 + 0.55 * level) * (1.0 / 255.0)
-        if shock > 0.001:  # summon shock ring
-            rr = (1.0 - shock) * 150.0 + 20
-            ring = np.exp(-((self.r - rr) / 5.0) ** 2) * shock * 0.9
+        burst = None
+        if shock > 0.001:  # the wake ripple: rings spreading out from the ball
+            burst = np.zeros_like(self.r)
+            for p, strength in _ripple_steps(shock):
+                burst += np.exp(-((self.r - (20.0 + p * 132.0)) / (4.0 + 3.0 * p)) ** 2) * strength * 0.9
+        own = _rgb(RIPPLE_COLOR)
+        if burst is not None and own is None:  # same colour as the ball: add it first so it is tinted with the rest
             col = np.array([1.0, 0.7, 0.25], np.float32) * (1 - mix) + np.array([0.35, 0.65, 1.0], np.float32) * mix
-            out = out + ring[..., None] * col
-        out = np.clip(out * fade, 0, 1)
+            out = out + burst[..., None] * col
+        out = _recolor(np.clip(out * fade, 0, 1), tint, tint_amt)
+        if burst is not None and own is not None:
+            out = np.clip(out + burst[..., None] * own * fade, 0, 1)
         a = out.max(axis=2, keepdims=True)
         # soft glow falloff at the very edge of the picture so nothing gets cut off
         edge = np.clip((self.N / 2 - np.hypot(self.xx - self.N / 2, self.yy - self.N / 2)) / 18, 0, 1)[..., None]
@@ -357,12 +828,27 @@ class Controller:
         self.alpha, self.idle_for, self.pop, self.shock = 0.0, 99.0, 1.0, 0.0
         self.want_level = self.level = 0.0
         self.mix, self.spin = 0.0, 0.0
+        self.tint, self.tint_amt = np.ones(3, dtype=np.float32), 0.0
+        self.preview, self.preview_left = None, 0.0  # a state shown for a moment after its colour is changed
+
+    def show_preview(self, state, seconds=2.5):
+        if self.state in ("idle", "sleeping"):  # never interrupt him while he is busy
+            if self.alpha < 0.08:
+                self.pop = 0.0
+            self.preview, self.preview_left = state, seconds
+
+    def look(self):
+        """The state the ball is dressed as: the real one, or the one being previewed."""
+        return self.preview if self.preview_left > 0 and self.state in ("idle", "sleeping") else self.state
 
     def on_message(self, m):
         st = m.get("state")
         if st:
             if st in ("listening", "thinking", "speaking") and self.alpha < 0.08:
-                self.pop, self.shock = 0.0, 1.0  # summoned: pop in with a burst
+                self.pop = 0.0  # summoned: pop in
+                self.shock = 1.0 if RIPPLE else 0.0
+            elif st == "listening" and self.state != "listening" and RIPPLE:
+                self.shock = 1.0  # heard his name while already on screen: ripple again
             if st == "idle" and self.state != "idle":
                 self.idle_for = 0.0
             self.state = st
@@ -372,6 +858,8 @@ class Controller:
     def wants_visible(self):
         if self.state in ("listening", "thinking", "speaking"):
             return True
+        if self.preview_left > 0 and self.state in ("idle", "sleeping"):
+            return True
         return self.state == "idle" and self.idle_for < self.LINGER
 
     def active(self):
@@ -379,17 +867,29 @@ class Controller:
 
     def step(self, dt):
         self.t += dt
+        self.preview_left = max(0.0, self.preview_left - dt)
         if self.state == "idle":
             self.idle_for += dt
         want = 1.0 if self.wants_visible() else 0.0
-        rate = 4.5 if want else (7.0 if self.state == "sleeping" else 2.0)
+        rate = 4.5 if want else (7.0 if self.state == "sleeping" and self.preview_left <= 0 else 2.0)
         self.alpha += max(-rate * dt, min(rate * dt, want - self.alpha))
         self.pop = min(1.0, self.pop + dt / 0.6)
-        self.shock = max(0.0, self.shock - dt / 1.1)
+        self.shock = max(0.0, self.shock - dt / max(0.2, RIPPLE_SECONDS))
+        # colour: ease towards the colour set for this state in the colour panel
+        target = _rgb(FORCE_COLOR or STATE_COLOR.get(self.look(), "original"))
+        k = 1.0 if self.alpha < 0.08 else min(1.0, dt * COLOR_FADE)  # nothing on screen yet: no need to fade
+        if target is None:
+            self.tint_amt += (0.0 - self.tint_amt) * k
+        else:
+            if self.tint_amt < 0.02:
+                self.tint = target.copy()
+            else:
+                self.tint += (target - self.tint) * k
+            self.tint_amt += (1.0 - self.tint_amt) * k
         if self.state != "speaking":
             self.want_level = 0.0
         self.level += (self.want_level - self.level) * min(1.0, dt * (16 if self.want_level > self.level else 7))
-        self.mix += ((1.0 if self.state == "thinking" else 0.0) - self.mix) * min(1.0, dt * 4.5)
+        self.mix += ((1.0 if self.look() == "thinking" else 0.0) - self.mix) * min(1.0, dt * 4.5)
         speed = 0.38 + 1.5 * self.mix + 0.8 * self.level
         self.spin += speed * dt
 
@@ -398,8 +898,10 @@ class Controller:
         scale *= (0.80 + 0.20 * self.alpha)  # shrinks a little as it fades away
         if self.state == "thinking":
             scale *= 0.93 + 0.03 * math.sin(self.t * 3.2)
+        if self.look() == "listening":
+            scale *= 1.0 + LISTEN_PULSE * math.sin(self.t * 5.0)
         return dict(t=self.t, spin=self.spin, scale=scale, level=self.level, mix=self.mix,
-                    fade=min(1.0, self.alpha * 1.15), shock=self.shock)
+                    fade=min(1.0, self.alpha * 1.15), shock=self.shock, tint=self.tint, tint_amt=self.tint_amt)
 
 
 QUALITY = {"low": (208, 0.55), "medium": (288, 1.0), "high": (352, 1.35)}
@@ -412,13 +914,24 @@ def run_overlay(demo=False):
     from PySide6.QtWidgets import QApplication, QWidget
 
     size = int(os.environ.get("JARVIS_BALL_SIZE", "420"))
-    render_px, density = QUALITY.get(os.environ.get("JARVIS_BALL_QUALITY", "medium").lower(), QUALITY["medium"])
-    try:
-        renderer = VideoRenderer(density)
-        render_px = renderer.px
-    except Exception as e:  # no clips / no PyAV: fall back to the generated ball
-        print("ball: using the generated ball (", e, ")", file=sys.stderr)
-        renderer = Renderer(render_px, density)
+    gen_px, density = QUALITY.get(os.environ.get("JARVIS_BALL_QUALITY", "medium").lower(), QUALITY["medium"])
+
+    def build(shape):
+        """(renderer, picture size in pixels) for a shape."""
+        if shape == "crystal":
+            return CrystalRenderer(gen_px, density), gen_px
+        if shape == "dodecahedron":
+            return DodecaRenderer(gen_px, density), gen_px
+        if shape == "ball":
+            try:
+                r = VideoRenderer(density)
+                return r, r.px
+            except Exception as e:  # no clips / no PyAV: fall back to the generated ball
+                print("ball: using the generated ball (", e, ")", file=sys.stderr)
+        return Renderer(gen_px, density), gen_px
+
+    cur = {"shape": SHAPE}
+    cur["r"], cur["px"] = build(SHAPE)
     ctrl = Controller()
 
     class Overlay(QWidget):
@@ -446,7 +959,7 @@ def run_overlay(demo=False):
             p = QPainter(self)
             p.setCompositionMode(QPainter.CompositionMode_Source)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-            side = self.width() / 1.25 * self.zoom if getattr(renderer, "draws_scale", False) else self.width()
+            side = self.width() / 1.25 * self.zoom if getattr(cur["r"], "draws_scale", False) else self.width()
             c = self.width() / 2
             p.drawImage(QRectF(c - side / 2, c - side / 2, side, side), self.frame)
             p.end()
@@ -476,6 +989,7 @@ def run_overlay(demo=False):
             win.hide()
             return
         fa = ctrl.frame_args()
+        renderer, render_px = cur["r"], cur["px"]
         win.zoom = fa["scale"] if getattr(renderer, "draws_scale", False) else 1.0
         if getattr(renderer, "draws_scale", False):
             fa["scale"] = 1.0
@@ -498,6 +1012,33 @@ def run_overlay(demo=False):
             last[0] = time.perf_counter()
             win.show()
             timer.start()
+
+    seen = [os.path.getmtime(SETTINGS) if os.path.exists(SETTINGS) else 0.0]
+
+    def watch_settings():  # a colour picked in the tray menu: apply it now and show it for a moment
+        try:
+            m = os.path.getmtime(SETTINGS)
+        except OSError:
+            return
+        if m == seen[0]:
+            return
+        seen[0] = m
+        changed = load_colors()
+        if SHAPE != cur["shape"]:  # a new shape picked in the tray: swap it in
+            try:
+                cur["r"], cur["px"] = build(SHAPE)
+                cur["shape"] = SHAPE
+                changed = changed or ["speaking"]
+            except Exception as e:
+                print("ball: couldn't switch shape (", e, ")", file=sys.stderr)
+        if changed:
+            ctrl.show_preview("speaking" if len(changed) > 1 else changed[0])
+            wake({})
+
+    watcher = QTimer()
+    watcher.setInterval(700)
+    watcher.timeout.connect(watch_settings)
+    watcher.start()
 
     if demo:
         reel = [("idle", 2.5), ("listening", 1.6), ("thinking", 2.6), ("speaking", 6.0), ("idle", 4.5)]
