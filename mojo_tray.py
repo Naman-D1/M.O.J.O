@@ -18,6 +18,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -343,6 +344,29 @@ class Tray:
         self.app.quit()
 
 
+def warm_up_gpu(wait_seconds=240):
+    """As soon as the tray starts (it runs at Windows start-up), wait for Ollama and load the model into VRAM,
+    so Mojo's first answer doesn't pay the loading time. Same model and context size as jarvis.py."""
+    model = os.environ.get("JARVIS_MODEL", "gemma4:12b")
+    ctx = int(os.environ.get("JARVIS_CTX", "16384"))
+    keep = os.environ.get("JARVIS_KEEP_ALIVE", "-1")
+    keep = int(keep) if keep.lstrip("-").isdigit() else keep
+    for _ in range(wait_seconds // 2):
+        try:
+            urllib.request.urlopen("http://localhost:11434/api/tags", timeout=2).read()
+            break
+        except Exception:
+            time.sleep(2)
+    else:
+        return
+    try:
+        body = json.dumps({"model": model, "prompt": "", "keep_alive": keep, "options": {"num_ctx": ctx}}).encode()
+        req = urllib.request.Request("http://localhost:11434/api/generate", body, {"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=300).read()
+    except Exception:
+        pass
+
+
 def main():
     app = QApplication(sys.argv[:1])
     app.setQuitOnLastWindowClosed(False)
@@ -353,6 +377,7 @@ def main():
     if not QSystemTrayIcon.isSystemTrayAvailable():
         print("No system tray found on this system.")
         return
+    threading.Thread(target=warm_up_gpu, daemon=True).start()
     tray = Tray(app, boot="--boot" in sys.argv)
     app.aboutToQuit.connect(tray.stop)
     sys.exit(app.exec())
