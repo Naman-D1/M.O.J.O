@@ -14,7 +14,8 @@ Settings (environment variables, all optional):
     JARVIS_BALL_SIZE      window size in pixels, default 420
     JARVIS_BALL_POS       bottom-right (default), bottom-left, top-right, top-left, center
     JARVIS_BALL_LINGER    seconds it stays after Mojo finishes, default 2.5
-    JARVIS_BALL_QUALITY   low, medium (default) or high: fewer or more light streaks
+    JARVIS_BALL_QUALITY   low, medium (default) or high: how big the generated shapes are drawn and how many light streaks
+    JARVIS_BALL_SHARP     0 to 1, how crisp the generated shapes are (see SHARPNESS in the colour panel)
     JARVIS_BALL_SHAPE     ball, hologram, crystal or dodecahedron (see SHAPE in the colour panel)
     JARVIS_BALL_COLOR     one colour for every state (a PALETTE name or #rrggbb); overrides STATE_COLOR below
 
@@ -63,7 +64,12 @@ STATE_COLOR = {
 SHAPE = "ball"
 SHAPES = ("ball", "hologram", "crystal", "dodecahedron")
 
-# 4. Extras
+# 4. SHARPNESS of the generated shapes (hologram, crystal, dodecahedron; the video ball is left as it is).
+#    0 = the old soft, glowing look, 1 = crisp thin lines with almost no haze. They are also drawn at the full
+#    size of the window now, so nothing gets stretched and blurred. Set JARVIS_BALL_QUALITY=low if it runs slowly.
+SHARPNESS = 0.6
+
+# 5. Extras
 COLOR_FADE = 6.0        # how quickly one colour melts into the next (higher = faster)
 LISTEN_PULSE = 0.025    # how much the ball gently pulses while listening (0 = off)
 RIPPLE = True           # the burst of rings when he hears his name
@@ -73,6 +79,10 @@ RIPPLE_COLOR = None     # None = same colour as the ball; or a PALETTE name / he
 # ================================================================ end of the colour panel
 
 FORCE_COLOR = os.environ.get("JARVIS_BALL_COLOR", "").strip() or None
+try:
+    SHARPNESS = min(1.0, max(0.0, float(os.environ.get("JARVIS_BALL_SHARP", SHARPNESS))))
+except ValueError:
+    pass
 if os.environ.get("JARVIS_BALL_SHAPE", "").strip().lower() in SHAPES:
     SHAPE = os.environ["JARVIS_BALL_SHAPE"].strip().lower()
 SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mojo_settings.json")  # written by the tray menu
@@ -133,8 +143,9 @@ def _recolor(rgb, tint, amt):
     the brightness stays the same; only the coloured part of the light changes hue."""
     if tint is None or amt <= 0.004:
         return rgb
-    hi = rgb.max(axis=2, keepdims=True)
-    lo = rgb.min(axis=2, keepdims=True)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]  # (max/min over a size-3 axis is slow in numpy)
+    hi = np.maximum(np.maximum(r, g), b)[..., None]
+    lo = np.minimum(np.minimum(r, g), b)[..., None]
     new = lo + (hi - lo) * (tint / max(float(tint.max()), 1e-3))
     return rgb + (new - rgb) * min(1.0, float(amt))
 
@@ -183,6 +194,28 @@ def _box_blur(a, r):
     p = np.pad(a, ((0, 0), (r + 1, r), (0, 0)))
     c = np.cumsum(p, axis=1, dtype=np.float32)
     return (c[:, k:k + w] - c[:, :w]) / k
+
+
+def _blur3(a):
+    """3 x 3 box blur (the same as _box_blur with radius 1) using plain slices: several times faster."""
+    h, w, c = a.shape
+    p = np.zeros((h + 2, w + 2, c), dtype=np.float32)
+    p[1:-1, 1:-1] = a
+    v = p[:-2] + p[1:-1] + p[2:]
+    return (v[:, :-2] + v[:, 1:-1] + v[:, 2:]) * np.float32(1.0 / 9.0)
+
+
+def _wide_glow(img, r):
+    """The big soft glow. It is smooth, so it is computed at half size and scaled back up: about 4x less work."""
+    h, w, c = img.shape
+    h2, w2 = h // 2, w // 2
+    q = img[:h2 * 2, :w2 * 2]
+    small = (q[0::2, 0::2] + q[1::2, 0::2] + q[0::2, 1::2] + q[1::2, 1::2]) * np.float32(0.25)
+    small = _box_blur(_box_blur(small, max(1, r // 2)), max(1, r // 2))
+    big = np.repeat(np.repeat(small, 2, axis=0), 2, axis=1)
+    out = np.zeros_like(img)
+    out[:h2 * 2, :w2 * 2] = big
+    return _blur3(out)  # smooths the 2 x 2 blocks
 
 
 # ---------------------------------------------------------------- the renderer
@@ -326,7 +359,8 @@ class Renderer:
         X = S / 2 + pos[:, 0] * persp * radius_px
         Y = S / 2 - pos[:, 1] * persp * radius_px
         depth = np.clip((z + 1.2) / 2.4, 0, 1)
-        w = w * (0.20 + 0.80 * depth ** 1.25) * gain
+        # drawn bigger, the same dots spread thinner: add light so the picture doesn't go dim
+        w = w * (0.20 + 0.80 * depth ** 1.25) * gain * (1.0 + (min(2.0, max(1.0, S / 280.0)) - 1.0) * min(1.0, SHARPNESS * 2))
 
         col = (1 - mix) * _ramp(GOLD, hue) + mix * _ramp(ICE, hue)
         col *= w[:, None]
@@ -348,14 +382,22 @@ class Renderer:
             buf[:, k] = np.bincount(flat, weights=weights * col[src, k], minlength=S * S)
         img = buf.reshape(S, S, 3)
 
-        tight = _box_blur(_box_blur(img, 1), 1)
-        wide = _box_blur(_box_blur(img, max(2, S // 40)), max(2, S // 40))
+        tight = _blur3(_blur3(img))
+        wide = _wide_glow(img, max(2, S // 40))
         haze_col = (1 - mix) * np.array([1.0, 0.45, 0.06], dtype=np.float32) + mix * np.array([0.1, 0.45, 1.0], dtype=np.float32)
-        acc = 0.70 * img + 1.05 * tight + 1.70 * wide + haze * self.haze * haze_col
-        rgb = _recolor(1.0 - np.exp(-1.75 * acc), tint, tint_amt)
-        alpha = rgb.max(axis=2, keepdims=True)
-        out = np.concatenate([rgb, alpha], axis=2) * float(fade)
-        return np.ascontiguousarray((out * 255).astype(np.uint8))
+        a = SHARPNESS  # less haze and a tighter picture as it goes up
+        acc = (0.70 + 0.60 * a) * img + (1.05 - 0.40 * a) * tight + (1.70 - 1.50 * a) * wide + haze * (1 - 0.85 * a) * self.haze * haze_col
+        acc = acc.astype(np.float32, copy=False)
+        np.multiply(acc, np.float32(-(1.75 - 0.10 * a)), out=acc)
+        np.exp(acc, out=acc)
+        np.subtract(np.float32(1.0), acc, out=acc)
+        rgb = _recolor(acc, tint, tint_amt)
+        k = np.float32(255.0 * float(fade))
+        out = np.empty((S, S, 4), dtype=np.uint8)
+        np.multiply(rgb, k, out=rgb)
+        out[..., :3] = rgb
+        out[..., 3] = np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2])  # alpha = the brightest channel
+        return out
 
 
 # ---------------------------------------------------------------- the crystal (a hexagonal bipyramid)
@@ -904,7 +946,7 @@ class Controller:
                     fade=min(1.0, self.alpha * 1.15), shock=self.shock, tint=self.tint, tint_amt=self.tint_amt)
 
 
-QUALITY = {"low": (208, 0.55), "medium": (288, 1.0), "high": (352, 1.35)}
+QUALITY = {"low": (0.7, 0.55), "medium": (1.0, 1.0), "high": (1.0, 1.35)}  # (picture size as a share of the window, how many light streaks)
 
 
 # ---------------------------------------------------------------- the see-through window (PySide6)
@@ -914,7 +956,8 @@ def run_overlay(demo=False):
     from PySide6.QtWidgets import QApplication, QWidget
 
     size = int(os.environ.get("JARVIS_BALL_SIZE", "420"))
-    gen_px, density = QUALITY.get(os.environ.get("JARVIS_BALL_QUALITY", "medium").lower(), QUALITY["medium"])
+    share, density = QUALITY.get(os.environ.get("JARVIS_BALL_QUALITY", "medium").lower(), QUALITY["medium"])
+    gen_px = int(round(size * share / 2)) * 2  # the generated shapes are drawn at the size they are shown
 
     def build(shape):
         """(renderer, picture size in pixels) for a shape."""
@@ -1003,7 +1046,8 @@ def run_overlay(demo=False):
                 win.frame.save(os.path.join(dump, f"frame_{tick.n:05d}.png"))
 
     timer = QTimer()
-    timer.setInterval(33)
+    timer.setTimerType(Qt.PreciseTimer)  # the default timer on Windows only ticks every ~15 ms, which made frames arrive unevenly
+    timer.setInterval(16)  # as fast as the picture can be drawn, up to about 60 a second; the motion follows real time
     timer.timeout.connect(tick)
 
     def wake(m):
