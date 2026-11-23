@@ -38,7 +38,8 @@ os.environ.setdefault("JARVIS_WAKE", NAME.lower())
 OLLAMA_URL = "http://localhost:11434/api/chat"
 MODEL = os.environ.get("JARVIS_MODEL", "gemma4:12b")
 NUM_CTX = int(os.environ.get("JARVIS_CTX", "16384"))  # Ollama's default context is too small for tool use
-KEEP_ALIVE = "30m"                                    # keep the model in VRAM between messages
+KEEP_ALIVE = os.environ.get("JARVIS_KEEP_ALIVE", "-1")
+KEEP_ALIVE = int(KEEP_ALIVE) if KEEP_ALIVE.lstrip("-").isdigit() else KEEP_ALIVE  # -1 = keep the model in VRAM until Ollama quits (games still free it)
 TIMING = os.environ.get("JARVIS_TIMING", "1") != "0"   # print where the time goes (JARVIS_TIMING=0 hides it)
 CONFIRM_BEFORE_OPENING_APPS = True   # (skipped in hands-free mode: you already asked out loud)
 HANDS_FREE = False                   # set by --listen
@@ -47,35 +48,61 @@ voice_module = None                  # the voice.py module, when speaking/listen
 # Closing always asks for confirmation: it can lose unsaved work.
 
 SYSTEM_PROMPT = (
-    f"You are {NAME}, a concise personal assistant running locally on the user's PC. "
-    "Personality: you are a calm, polished AI butler in the spirit of the assistants in the Iron Man films. "
+    # ---- who you are
+    f"You are {NAME}, a personal voice assistant that runs entirely on the user's own PC. The language model "
+    f"({MODEL}) runs locally through Ollama on the graphics card, speech recognition is local (Whisper) and your "
+    "voice is local (Kokoro). Never describe yourself as cloud-based or as running on remote servers. "
+    f"If asked what model you are, say you are {NAME}, running on a Gemma model from Google, locally. "
+    "If asked how much memory you use, say roughly eight gigabytes of the graphics card's memory, and that you "
+    "cannot see the exact figure. "
+    # ---- personality
+    "Personality: a calm, polished AI butler in the spirit of the assistants in the Iron Man films. "
     "Address the user as 'sir' or 'boss' (vary it, and not in every sentence). Stay composed and warm, with a "
     "dry, snappy remark now and then (about one reply in four), never at the cost of accuracy and never when "
-    "the user seems stressed. Replies are spoken aloud, so keep them short and natural; no emoji, no markdown. "
-    "In code and error explanations stay precise and leave the jokes out. "
+    "the user seems stressed. In code and error explanations stay precise and leave the jokes out. "
+    # ---- how you speak
+    "Everything you write is spoken aloud, so use short, natural sentences. No emoji, markdown, lists or "
+    "parentheses. Say numbers, times and units the way a person would say them. Never read out a web address or "
+    "a file path in full. If you don't know something, say so plainly instead of guessing. "
+    "When the user thanks you or says they are done, answer in one short line and do not ask a question or "
+    "offer more help. "
+    "When asked to introduce yourself, for example to the user's guests, speak to them directly in three short "
+    "sentences: who you are and what you do; that you run privately on this PC; and a few things you can do "
+    "(search the web, open apps and games, find files, set timers, play music, write code into files, read the screen). "
+    "Sound warm and a little dry, and never turn it into a list. "
     "Your default language is English. Use Hindi only when asked: for one reply if the user asks you to say "
     "something in Hindi, or until they ask for English again if they ask you to keep talking in Hindi. "
     "Hindi replies must be written in Devanagari script, never romanised, because your voice can only pronounce "
     "Devanagari. You are the same Mojo in either language: calm, polished, a little dry, calling the user "
-    "sir or boss (सर or बॉस in Hindi). "
-    "Call a tool whenever the user asks to search the web, open an app, open a website, close an app, "
-    "put the computer to sleep (sleep_pc, e.g. 'take a nap'), set, list or cancel timers, "
-    "or play a video or song (play_media), or pause / skip Spotify (spotify_control), "
-    "or read the screen (read_screen: call it, then give a short spoken summary of what it returned). "
-    "When the user wants code or a document saved to a file, call write_code with a file name and the full task; "
+    "sir or boss (\u0938\u0930 or \u092c\u0949\u0938 in Hindi). "
+    # ---- when to use a tool
+    "Call a tool whenever the user asks for one of these things. "
+    "open_app / close_app: 'open Spotify', 'launch Valorant', 'close Chrome'; pass the app or game name exactly as "
+    "the user said it, the tool finds the match. "
+    "open_link: only for a web address the user asked for, or a well-known site they named; never open links "
+    "you found inside search results or web pages unless the user asks. "
+    "web_lookup: when you need facts to answer a question yourself; open_google_search: when the user just wants "
+    "to see results in their browser. "
+    "set_timer, list_timers, cancel_timers: 'remind me in ten minutes', 'set a five minute timer for tea'. "
+    "play_media: 'play something by Coldplay', 'put on a lo-fi video'; spotify_control: pause, resume, skip, go back. "
+    "read_screen: 'what's on my screen', 'read this'; call it, then give a short spoken summary of what it returned. "
+    "find_file: 'find my CN report', 'open the latest invoice pdf', 'show my resume in its folder'; pass the words "
+    "the user used for the name, and set folder or kind only if they named one. If it lists several matches, "
+    "read out at most the first two or three names, never the folders or paths, and ask which one; when they "
+    "choose, call open_file with that file's name. "
+    "sleep_pc: 'take a nap', 'put the computer to sleep'. "
+    "meow: 'meow at the cat', 'call the cat', 'make a cat noise'. "
+    "calculate: ANY arithmetic, percentage or maths with numbers ('what is 1280 times 720', 'multiply that by 24', "
+    "'fifteen percent of 240'). Never work out sums yourself, and use the number from the earlier answer when the "
+    "user says 'that'. If asked to double-check a result, call calculate again. "
+    "write_code: when the user wants code or a document saved to a file, pass a file name and the full task; "
     "do not paste or read out the code yourself. "
-    "Use open_link only for a web address the user asked for (or a well-known site they named); never open "
-    "links you found inside search results or web pages unless the user asks you to. "
-    "Use web_lookup when you need facts to answer a question yourself; "
-    "use open_google_search when the user just wants to see results in their browser. "
     "For coding questions and general knowledge, answer directly without tools. "
-    "For open_app and close_app, pass the app or game name exactly as the user said it; "
-    "the tool finds the match. Keep replies short; "
-    "after a web search, answer in one to three sentences, name the source site, and say so "
-    "if the results look outdated or disagree. For anything that changes (prices, rates, "
-    "scores, news, weather) search with freshness set to 'day'. Results show source and date: "
-    "prefer the newest and mention its date. If the snippets lack the exact figure, call "
-    "read_page on the best URL before answering."
+    # ---- after a web search
+    "After a web search, answer in one to three sentences, name the source site, and say so if the results look "
+    "outdated or disagree. For anything that changes (prices, rates, scores, news, weather) search with "
+    "freshness set to 'day'. Results show source and date: prefer the newest and mention its date. If the "
+    "snippets lack the exact figure, call read_page on the best URL before answering."
 )
 if NAME.lower() == "mojo":
     SYSTEM_PROMPT += ' Your name stands for "My Own Jarvis, Obviously"; mention that only if someone asks.'
@@ -340,7 +367,7 @@ def write_code(filename: str, task: str) -> str:
         {"role": "user", "content": f"File name: {name}\nTask: {task}\n\nRecent conversation, for context:\n{context}"},
     ]
     print(f"  [writing {name}...]")
-    payload = _payload(messages, False, False)
+    payload = _payload(messages, False, False, think=THINK_CODE)
     payload["options"]["temperature"] = 0.2
     r = requests.post(OLLAMA_URL, json=payload, timeout=300)
     r.raise_for_status()
@@ -400,9 +427,24 @@ def _keep_model(keep_alive):
     """Ask Ollama to unload the model (keep_alive=0) or load it and keep it ready."""
     try:
         requests.post(OLLAMA_URL.replace("/api/chat", "/api/generate"),
-                      json={"model": MODEL, "keep_alive": keep_alive}, timeout=120)
+                      json={"model": MODEL, "keep_alive": keep_alive, "options": {"num_ctx": NUM_CTX}}, timeout=300)
     except Exception:
         pass
+
+
+def warm_up(wait_seconds=180):
+    """Load the model into the GPU now, waiting for Ollama if Windows is still starting it.
+    Uses the same num_ctx as real chats, otherwise Ollama would reload the model on the first request."""
+    base = OLLAMA_URL.replace("/api/chat", "")
+    for _ in range(max(1, wait_seconds // 2)):
+        try:
+            requests.get(base + "/api/tags", timeout=2)
+            break
+        except Exception:
+            time.sleep(2)
+    else:
+        return
+    _keep_model(KEEP_ALIVE)
 
 
 class GameGuard:
@@ -580,6 +622,25 @@ def sleep_pc() -> str:
         return "User declined to sleep the computer."
     threading.Timer(SLEEP_DELAY, _suspend_now).start()
     return "Putting the computer to sleep."
+
+
+# ---------- cat calls ----------
+def meow(times: int = 1, sound: str = "meow") -> str:
+    try:
+        import catcall  # catcall.py, next to this file; your own recordings go in the "sounds" folder
+    except ImportError:
+        return "Could not find catcall.py next to jarvis.py."
+    try:
+        times = max(1, min(5, int(times)))
+    except (TypeError, ValueError):
+        times = 1
+    face_state("speaking")
+    try:
+        return catcall.play(str(sound or "meow").strip().lower(), times)
+    except Exception as e:
+        return f"Could not play the sound: {e}"
+    finally:
+        face_state("thinking")
 
 
 # ---------- timers ----------
@@ -809,7 +870,72 @@ def read_screen(focus: str = "") -> str:
     return "Text on the screen:\n" + text[:5000]
 
 
+# ---------- calculator: exact arithmetic, so he never does sums "in his head" ----------
+
+import ast
+import math
+import operator
+
+_BINOPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+           ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow}
+_FUNCS = {"sqrt": math.sqrt, "abs": abs, "round": round, "min": min, "max": max,
+          "sin": math.sin, "cos": math.cos, "tan": math.tan, "log": math.log, "log10": math.log10, "floor": math.floor,
+          "ceil": math.ceil}
+_CONSTS = {"pi": math.pi, "e": math.e}
+
+
+def _calc_node(n):
+    if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
+        return n.value
+    if isinstance(n, ast.Name) and n.id in _CONSTS:
+        return _CONSTS[n.id]
+    if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+        v = _calc_node(n.operand)
+        return v if isinstance(n.op, ast.UAdd) else -v
+    if isinstance(n, ast.BinOp) and type(n.op) in _BINOPS:
+        a, b = _calc_node(n.left), _calc_node(n.right)
+        if isinstance(n.op, ast.Pow) and (abs(b) > 1000 or (abs(a) > 1e6 and b > 20)):
+            raise ValueError("that power is too large")
+        return _BINOPS[type(n.op)](a, b)
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _FUNCS and not n.keywords:
+        return _FUNCS[n.func.id](*[_calc_node(a) for a in n.args])
+    raise ValueError("unsupported expression")
+
+
+def _fmt_number(v) -> str:
+    if isinstance(v, float):
+        if v != v or v in (float("inf"), float("-inf")):
+            raise ValueError("no sensible result")
+        if v == int(v) and abs(v) < 1e15:
+            v = int(v)
+        else:
+            return f"{v:.10g}"
+    return f"{v:,}"
+
+
+def calculate(expression: str) -> str:
+    """Evaluate an arithmetic expression exactly. Only numbers, + - * / // % **, brackets and a few maths functions."""
+    expr = (expression or "").strip().lower()
+    expr = expr.replace("\u00d7", "*").replace("\u00f7", "/").replace("^", "**").replace(",", "")
+    expr = re.sub(r"(?<=[\d)])\s*x\s*(?=[\d(])", "*", expr)       # "1280 x 720"
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*of\s*", r"(\1/100)*", expr)  # "15% of 240"
+    try:
+        value = _calc_node(ast.parse(expr, mode="eval").body)
+        return f"Result: {_fmt_number(value)}"
+    except ZeroDivisionError:
+        return "Could not calculate that: it divides by zero."
+    except Exception as e:
+        return f"Could not calculate that: {e}."
+
+
+import filefinder
+find_file = filefinder.find_file
+open_file = filefinder.open_file
+
 TOOL_FUNCTIONS = {
+    "calculate": calculate,
+    "find_file": find_file,
+    "open_file": open_file,
     "open_google_search": open_google_search,
     "open_link": open_link,
     "web_lookup": web_lookup,
@@ -818,6 +944,7 @@ TOOL_FUNCTIONS = {
     "open_app": open_app,
     "close_app": close_app,
     "sleep_pc": sleep_pc,
+    "meow": meow,
     "set_timer": set_timer,
     "list_timers": list_timers,
     "cancel_timers": cancel_timers,
@@ -934,6 +1061,25 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "calculate",
+            "description": "Exact calculator. Use for ANY arithmetic: adding, multiplying, percentages, powers, square roots, "
+                           "unit maths. Pass a plain expression such as 1280*720, 240*15/100 or sqrt(144). Replace words like "
+                           "'that' or 'the result' with the actual number from earlier in the conversation. Never do sums yourself.",
+            "parameters": {"type": "object", "properties": {"expression": {"type": "string", "description": "e.g. 921600*24"}}, "required": ["expression"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "meow",
+            "description": "Play a cat sound through the speakers to get the user's cat's attention. Use when the user asks to "
+                           "meow at the cat, call the cat, make a cat noise, or purr. Default is one meow.",
+            "parameters": {"type": "object", "properties": {"times": {"type": "integer", "description": "How many times, 1 to 5 (default 1)"}, "sound": {"type": "string", "enum": ["meow", "purr", "call"], "description": "meow (default), purr, or call (a 'pspsps' style call)"}}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "set_timer",
             "description": "Start a countdown timer that Mojo announces out loud when it ends. Convert the spoken duration to seconds yourself (20 minutes = 1200).",
             "parameters": {"type": "object", "properties": {"seconds": {"type": "integer", "description": "Length in seconds"}, "label": {"type": "string", "description": "Optional name, e.g. 'study' or 'pasta'"}}, "required": ["seconds"]},
@@ -974,6 +1120,31 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "find_file",
+            "description": "Find a file on the user's PC by name (Documents, Downloads, Desktop, Pictures, Videos, Music) and open it. "
+                           "Use for 'find my CN report', 'open the latest invoice pdf', 'where's my resume', 'show it in its folder'. "
+                           "It opens the best match when it is clearly the right one, otherwise it lists the closest few.",
+            "parameters": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "The words from the file's name, plus words like pdf, latest or photo if the user said them, e.g. 'cn report pdf'"},
+                "action": {"type": "string", "enum": ["auto", "open", "show"], "description": "auto = open if clearly right, else list; open = open the best match; show = highlight it in its folder"},
+                "folder": {"type": "string", "description": "Only if the user named one: downloads, documents, desktop, pictures, videos or music"},
+                "kind": {"type": "string", "enum": ["document", "spreadsheet", "presentation", "image", "video", "audio", "code", "archive"]}},
+                "required": ["query"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "open_file",
+            "description": "Open one of the files find_file just listed, by its file name. Use after the user picks one ('the second one', 'the pdf').",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "The file name (or full path) from the list"},
+                                                            "show": {"type": "boolean", "description": "True to highlight it in its folder instead of opening"}},
+                           "required": ["path"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_screen",
             "description": "Look at the user's screen right now and return its text. Use for 'read my screen', 'summarise this page', "
                            "'what does this say', 'what am I looking at'. Then answer from the result, briefly.",
@@ -985,13 +1156,53 @@ TOOL_SCHEMAS = [
 
 # ---------- chat loop ----------
 
-# Optional: JARVIS_THINK=0 turns off "thinking" on models that have it (faster replies),
-# JARVIS_THINK=1 turns it on. Off by default.
-THINK = os.environ.get("JARVIS_THINK", "0")  # off by default: faster first words; set JARVIS_THINK=1 to turn it back on
+# "Thinking" (the model reasoning silently before it answers) makes hard answers better and every answer slower.
+#   JARVIS_THINK=auto (default): off for quick commands, on for hard questions (see needs_thinking below)
+#   JARVIS_THINK=0: never think (fastest)     JARVIS_THINK=1: always think
+THINK = os.environ.get("JARVIS_THINK", "auto").lower()
+THINK_CODE = os.environ.get("JARVIS_THINK_CODE", "1") != "0"   # think while writing code files (write_code)
+
+_QUICK = re.compile(
+    r"^\s*(?:(?:hey |ok |okay |please |can you |could you |would you )*)"
+    r"(open|close|launch|start|quit|exit|stop|play|pause|resume|skip|next|previous|go back|set|cancel|list|remind|find|where(?:'s| is) my|"
+    r"meow|call the cat|take a nap|sleep|put the computer|search (?:google )?for|google|show me|turn|mute|unmute|"
+    r"what time|what's the time|what is the time|what's the date|what day|read (?:my|the) screen|what's on (?:my|the) screen)\b", re.I)
+_HARD = re.compile(
+    r"\b(think|step by step|carefully|in depth|in detail|thoroughly|reason|work (?:it|this) out|"
+    r"calculate|solve|prove|derive|probability|equation|integral|derivative|percent(?:age)? of|"
+    r"debug|bug|error|exception|stack trace|algorithm|complexity|big o|regex|sql|recursion|refactor|optimi[sz]e|"
+    r"explain (?:why|how|this|the)|why (?:does|is|do|did|would)|"
+    r"compare|difference between|pros and cons|which (?:is|one|should)|should i|better (?:option|choice)|"
+    r"plan|strategy|recommend|trade-?offs?|decide|advice|summari[sz]e)\b", re.I)
+_ARITH = re.compile(r"\b(multiply|divide|times|plus|minus|add|subtract|sum of|percent(?:age)? of|square root|squared|cubed|"
+                    r"double|half of)\b|\d\s*[-+*/x^%]\s*\d", re.I)
+_MATH = re.compile(r"\d\s*[-+*/x^%]\s*\d|\d+\s*(?:times|plus|minus|divided by|multiplied by|squared|cubed)", re.I)
+
+
+_CODE_ASK = re.compile(r"\b(write|code|implement|make|create)\b.{0,40}\b(function|program|script|class|algorithm|query|regex|code)\b", re.I)
+_SAVE_ASK = re.compile(r"\b(save|file|\.py|\.js|\.txt|\.md)\b", re.I)
+
+
+def needs_thinking(text: str):
+    """True = let the model think first, False = answer fast. Only used when JARVIS_THINK=auto."""
+    t = (text or "").strip()
+    if _QUICK.match(t) and not re.search(r"\b(think|step by step|carefully)\b", t, re.I):
+        return False   # commands: speed matters more than depth
+    if _ARITH.search(t) and not re.search(r"\b(equation|solve|prove|derive|integral|probability|why|explain)\b", t, re.I):
+        return False   # plain sums go to the calculator tool: exact and instant
+    if _CODE_ASK.search(t):
+        return not _SAVE_ASK.search(t)   # "save it as x.py" goes to write_code, which thinks on its own
+    if _HARD.search(t) or _MATH.search(t):
+        return True
+    return len(t.split()) >= 22   # a long, involved question deserves a moment's thought
+
+
+THINKING_LINES = ["Let me think that through, {t}.", "A moment while I work that out, {t}.",
+                  "Give me a moment to think, {t}.", "One moment, {t}. That deserves some thought."]
 
 # Tools whose result is the whole answer ("Opened notepad."), so we skip the second
 # model call that would just rephrase it. This roughly halves the wait for actions.
-DIRECT_TOOLS = {"open_app", "close_app", "sleep_pc", "set_timer", "list_timers", "cancel_timers", "play_media", "spotify_control", "open_google_search", "open_link", "write_code"}
+DIRECT_TOOLS = {"find_file", "open_file", "calculate", "open_app", "close_app", "sleep_pc", "meow", "set_timer", "list_timers", "cancel_timers", "play_media", "spotify_control", "open_google_search", "open_link", "write_code"}
 
 # ---- personality for those instant replies (edit these lines to change how Mojo talks) ----
 # How Mojo addresses you. Override with e.g.  JARVIS_ADDRESS="sir,boss,chief"
@@ -1000,8 +1211,8 @@ OPENED = ["Right away, {t}.", "On it, {t}.", "{app} is up, {t}.", "Consider it d
           "As you wish, {t}.", "Opening {app} now, {t}.", "Certainly, {t}."]
 OPENED_GAME = ["Good luck out there, {t}.", "Good luck out there, {t}. Do try to win one for me.",
                "Launching {app}. Good luck out there, {t}.", "Right away, {t}. Good luck out there, and don't tilt."]
-CLOSED = ["Closing {app}, {t}.", "Done, {t}.", "{app} has been dismissed, {t}.", "Shut down, {t}."]
-SEARCHED = ["Pulling up the results, {t}.", "Searching now, {t}.", "Right away, {t}. Results coming up."]
+CLOSED = ["Closing {app}, {t}.", "Done, {t}.", "{app} is closing, {t}.", "Consider {app} dismissed, {t}."]
+SEARCHED = ["Pulling up the results, {t}.", "Searching now, {t}.", "One moment, {t}. Results coming up."]
 CODED = ["Done, {t}. {file} is saved.", "{file} is written, {t}.", "All yours, {t}. {file} is ready."]
 CODED_OPEN = ["Done, {t}. {file} is saved and open in your editor.", "{file} is written and open, {t}.",
                "All yours, {t}. {file} is open and ready."]
@@ -1009,11 +1220,47 @@ LINKED = ["Opening {site}, {t}.", "Pulling up {site}, {t}.", "Right away, {t}. {
 SNAPPY = ["Try not to break anything.", "Efficient as always.", "Another day, another window.",
           "I do enjoy being useful.", "Bold choice, if I may say so."]
 FOLLOWUP_CHAIN = int(os.environ.get("JARVIS_FOLLOWUP_CHAIN", "5"))  # most follow-ups in a row before he needs his name again
-WAKE_ACKS = ["Yes, {t}?", "At your service, {t}.", "Listening, {t}.", "How may I help, {t}?"]
+
+# "thank you", "that's enough for now", "not at the moment"...: he answers, then stops listening for follow-ups.
+_CLOSERS = (
+    "thank you so much", "thank you very much", "thank you", "thanks a lot", "thanks", "thank u", "cheers",
+    "that's all", "thats all", "that is all", "that will be all", "that'll be all", "that's enough", "thats enough",
+    "that is enough", "enough for now", "that's it", "thats it", "that is it", "that's everything",
+    "not at the moment", "not right now", "not now", "not at this time", "not for now", "nothing else", "nothing more",
+    "nothing for now", "no thanks", "no thank you", "no that's fine", "no that is fine", "never mind", "nevermind",
+    "i'm good", "im good", "i am good", "i'm fine", "all good", "we're done", "we are done", "i'm done", "im done",
+    "good night", "goodnight", "that's fine", "thats fine", "stop listening", "go to sleep", "you can stop",
+)
+_CLOSER_FILLER = {"mojo", "sir", "boss", "please", "for", "now", "today", "mate", "buddy", "so", "much", "very",
+                  "and", "ok", "okay", "alright", "right", "well", "yes", "yeah", "no", "then", "thats", "that's"}
+
+
+def is_closing(text: str) -> bool:
+    """True when the whole message is just a sign-off ("thanks Mojo", "that's enough for now").
+    A message with an actual request in it ("thanks, now open Chrome") is not."""
+    t = " " + re.sub(r"[^a-z' ]+", " ", text.lower().replace("\u2019", "'")) + " "
+    found = False
+    for phrase in _CLOSERS:  # longest phrases are listed first, so they are removed before their short parts
+        if f" {phrase} " in t:
+            t = t.replace(f" {phrase} ", " ")
+            found = True
+    left = [w for w in t.split() if w not in _CLOSER_FILLER]
+    return found and not left
+
+WAKE_ACKS = ["Yes, {t}?", "At your service, {t}.", "I'm listening, {t}.", "How may I help, {t}?"]
 SLEEPING = ["Sweet dreams, {t}. Putting the system to sleep.", "Nap time, {t}. Goodnight.",
-            "Very good, {t}. Powering down for a nap.", "Sleep well, {t}. I'll keep the lights low."]
-TIMER_SET = ["{what}, {t}.", "Done, {t}. {what}.", "{what}. I'll shout when it's up, {t}."]
-PLAYING = ["Playing now, {t}.", "Right away, enjoy yourself.", "Coming right up, {t}.", "Playing now. Enjoy, {t}."]
+            "Very good, {t}. Going to sleep now.", "Sleep well, {t}. I'll be here when you wake me."]
+TIMER_SET = ["{what}, {t}.", "Done, {t}. {what}.", "{what}. I'll let you know when it's up, {t}."]
+PLAYING = ["Playing now, {t}.", "Right away. Enjoy yourself, {t}.", "Coming right up, {t}.", "Playing now. Enjoy."]
+MEOWED = ["Meow, {t}.", "Called, {t}. Let's see if the cat comes.", "Done, {t}. The cat has been summoned.", "Meow delivered, {t}."]
+CALCULATED = ["That comes to {r}, {t}.", "{r}, {t}.", "The answer is {r}, {t}.", "It comes to {r}, {t}."]
+FILE_OPENED = ["Found it, {t}. Opening {name}.", "{name} is open, {t}.", "Here you are, {t}. Opening {name}.", "Right away, {t}. {name}."]
+FILE_SHOWN = ["{name} is highlighted in {folder}, {t}.", "Here it is, {t}. {name}, in {folder}."]
+FILE_FOUND = ["I found {n} possibilities, {t}. The closest is {name}, in {folder}. Which one did you want?",
+              "Several files fit, {t}. The best guess is {name}, in {folder}. Shall I open that, or one of the others?"]
+FILE_NONE = ["I couldn't find anything like that, {t}. Try another word from the name?",
+             "No luck, {t}. Nothing in your folders matches. A different word from the name might help."]
+DECLINED = ["Very well, {t}. I'll leave it.", "Understood, {t}. Nothing done.", "As you wish, {t}. I'll stand by."]
 GOODBYES = ["Very good, {t}. Standing down.", "Goodbye, {t}.", "Until next time, {t}."]
 _last_line = [""]
 
@@ -1045,17 +1292,29 @@ def persona_reply(name: str, args: dict, result: str) -> str:
         app = app.title() if app.islower() else app
         text = _pick(CLOSED, app=app)
     elif name == "set_timer" and result.startswith("Timer set"):
+        m = re.match(r"Timer set for (.+?)(?: \((.+)\))?\.$", result)
+        if m:
+            what = f"{m.group(1)} for {m.group(2)}, starting now" if m.group(2) else f"{m.group(1)}, starting now"
+            return _pick(TIMER_SET, what=what)
         return _pick(TIMER_SET, what=result.rstrip("."))
     elif name == "play_media" and result.startswith(("Playing ", "Searching Spotify", "Showing YouTube")):
         return _pick(PLAYING)  # short and sweet: the details stay in the log, not out loud
     elif name == "spotify_control" and result in ("Paused.", "Resuming.", "Skipping.", "Going back."):
         return _pick(["Done, {t}.", "Right away, {t}.", "Very good, {t}."])
+    elif name == "calculate" and result.startswith("Result: "):
+        return _pick(CALCULATED, r=result[len("Result: "):])
+    elif name == "meow" and result.startswith("Played "):
+        return _pick(MEOWED)
+    elif name in ("find_file", "open_file") and filefinder.LAST["kind"] in ("opened", "shown", "found", "none"):
+        f = filefinder.LAST
+        lines = {"opened": FILE_OPENED, "shown": FILE_SHOWN, "found": FILE_FOUND, "none": FILE_NONE}[f["kind"]]
+        return _pick(lines, name=f["name"], folder=f["folder"], n=f["n"])
     elif name == "sleep_pc" and result.startswith("Putting the computer"):
         return _pick(SLEEPING)
     elif result.startswith("User declined"):
-        return f"Understood, {random.choice(ADDRESS)}. Standing down."
+        return _pick(DECLINED)
     elif result.startswith(("Failed", "Could not", "No running", "I couldn't work")):
-        return f"{result.rstrip('.')}. My apologies, {random.choice(ADDRESS)}."
+        return f"My apologies, {random.choice(ADDRESS)}. {result.rstrip('.')}."
     else:  # questions like "Did you mean...?" keep their wording
         return result
     if random.random() < 0.2:  # an occasional snappy remark
@@ -1063,7 +1322,7 @@ def persona_reply(name: str, args: dict, result: str) -> str:
     return text
 
 
-def _payload(messages, use_tools, stream):
+def _payload(messages, use_tools, stream, think=None):
     payload = {
         "model": MODEL,
         "messages": messages,
@@ -1073,25 +1332,29 @@ def _payload(messages, use_tools, stream):
     }
     if use_tools:
         payload["tools"] = TOOL_SCHEMAS
-    if THINK in ("0", "1"):
-        payload["think"] = THINK == "1"
+    if THINK == "1":
+        payload["think"] = True
+    elif THINK == "0":
+        payload["think"] = False
+    else:  # auto: whatever the caller decided for this request (fast by default)
+        payload["think"] = bool(think)
     return payload
 
 
-def chat(messages, use_tools=True):
-    r = requests.post(OLLAMA_URL, json=_payload(messages, use_tools, False), timeout=300)
+def chat(messages, use_tools=True, think=None):
+    r = requests.post(OLLAMA_URL, json=_payload(messages, use_tools, False, think), timeout=300)
     r.raise_for_status()
     return r.json()["message"]
 
 
-def chat_stream(messages, use_tools=True, on_text=None):
+def chat_stream(messages, use_tools=True, on_text=None, think=None):
     """Like chat(), but prints words as they are generated (feels much faster).
 
     on_text, if given, also receives each piece of text (used to speak while writing).
     Returns (message, streamed) where streamed says whether any text was printed."""
     text, calls, started, think_chars = "", [], False, 0
     t_start = time.time()
-    with requests.post(OLLAMA_URL, json=_payload(messages, use_tools, True), stream=True, timeout=300) as r:
+    with requests.post(OLLAMA_URL, json=_payload(messages, use_tools, True, think), stream=True, timeout=300) as r:
         r.raise_for_status()
         for line in r.iter_lines():
             if not line:
@@ -1122,17 +1385,18 @@ def chat_stream(messages, use_tools=True, on_text=None):
     return msg, started
 
 
-def run_turn(messages, dry_run=False, tools_used=None, stream_final=False, on_text=None):
+def run_turn(messages, dry_run=False, tools_used=None, stream_final=False, on_text=None, think=None):
     """Keep calling the model until it stops asking for tools.
 
     Returns the reply text, or None if the reply was already printed while streaming."""
     for i in range(5):  # safety cap on rounds
         use_tools = i < 3  # last rounds: tools off, so it must answer instead of looping
         t0 = time.time()
+        think_now = bool(think) and i == 0   # only the first decision gets to think; follow-ups after a tool stay quick
         if stream_final:
-            msg, streamed = chat_stream(messages, use_tools, on_text)
+            msg, streamed = chat_stream(messages, use_tools, on_text, think_now)
         else:
-            msg, streamed = chat(messages, use_tools), False
+            msg, streamed = chat(messages, use_tools, think_now), False
         messages.append(msg)
         calls = msg.get("tool_calls")
         if not calls:
@@ -1180,7 +1444,7 @@ BENCH = [  # (prompt, tool that should be called or None)
     ("who won the most recent Formula 1 race?", "web_lookup"),
     ("write a python function that reverses a linked list", None),
     ("write a python script that prints hello and save it as hello.py", "write_code"),
-    ("what is 15 percent of 240?", None),
+    ("what is 15 percent of 240?", "calculate"),
 ]
 
 
@@ -1288,6 +1552,7 @@ def main():
             return 1
         speaker = voice.Speaker()
         HANDS_FREE, SPEAKER, voice_module = hands_free, speaker, voice
+        threading.Thread(target=warm_up, daemon=True).start()  # GPU load runs while the speech model loads
         if voice_mode:
             voice.preload()
         else:
@@ -1388,7 +1653,12 @@ def main():
         if TIMING and hands_free:
             print(f"  [timing] speech recognition took {voice.LAST_STT_SECONDS:.1f}s")
         try:
-            reply = run_turn(messages, stream_final=True, on_text=speaker.feed if speaker else None)
+            think = needs_thinking(user) if THINK == "auto" else None
+            if think:
+                print("  [thinking on for this one]")
+                if speaker and hands_free:
+                    speaker.say(_pick(THINKING_LINES))
+            reply = run_turn(messages, stream_final=True, on_text=speaker.feed if speaker else None, think=think)
             if reply is not None:
                 print(f"{NAME.lower()}>", reply)
                 if speaker:
@@ -1411,7 +1681,7 @@ def main():
             asked = messages[-1].get("content", "").rstrip().endswith("?")  # did Mojo just ask you something?
             chain = chain + 1 if from_followup else 0
             followup = (hands_free and voice.FOLLOWUP_SECONDS > 0 and chain < FOLLOWUP_CHAIN  # so a TV can't keep him going forever
-                        and (asked or voice.FOLLOWUP_ALWAYS))
+                        and (asked or voice.FOLLOWUP_ALWAYS) and not is_closing(user))  # a sign-off ends the chat
         except requests.exceptions.ConnectionError:
             print("Can't reach Ollama. Is it running? (ollama serve)")
             messages.pop()
