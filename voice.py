@@ -59,6 +59,12 @@ SAMPLE_RATE = 16000
 END_SILENCE = float(os.environ.get("JARVIS_SILENCE", "3"))
 WAKE_SILENCE = float(os.environ.get("JARVIS_WAKE_SILENCE", "1.2"))
 
+# Microphone sensitivity. Raise JARVIS_MIC_SENSITIVITY (1.0 = old behaviour) if Mojo misses quiet speech;
+# lower it if he keeps triggering on background noise. 2.0 roughly doubles how easily he hears you.
+MIC_SENSITIVITY = float(os.environ.get("JARVIS_MIC_SENSITIVITY", "1.6"))
+MIC_FLOOR = float(os.environ.get("JARVIS_MIC_FLOOR", "0.006"))   # quietest threshold ever used (was 0.012)
+MIC_GAIN = float(os.environ.get("JARVIS_MIC_GAIN", "1.0"))        # software boost before recognition (try 2-3 for a faint mic)
+
 
 # ---------- speech to text ----------
 
@@ -99,38 +105,88 @@ def preload():
     stt_model()
 
 
+MIC_KEEP_OPEN = os.environ.get("JARVIS_MIC_KEEP_OPEN", "1") != "0"   # 0 = old behaviour (reopen the mic every time)
+_MIC = None
+
+
+def _mic():
+    """One microphone stream that stays open, instead of a new one every few seconds.
+    Reopening it each time made the Windows mic indicator flicker and left tiny gaps where words were missed."""
+    global _MIC
+    import sounddevice as sd
+    if _MIC is None or not _MIC.active:
+        _drop_mic()
+        _MIC = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=int(SAMPLE_RATE * 0.1))
+        _MIC.start()
+    return _MIC
+
+
+def _drop_mic():
+    global _MIC
+    if _MIC is not None:
+        try:
+            _MIC.close()
+        except Exception:
+            pass
+    _MIC = None
+
+
 def record_utterance(max_seconds=20, wait_seconds=6, quiet=False, end_silence=None):
     """Record from the default microphone until you stop talking. Returns float32 audio or None."""
-    import numpy as np
     import sounddevice as sd
+    for attempt in (1, 2):
+        try:
+            return _record(max_seconds, wait_seconds, quiet, end_silence)
+        except sd.PortAudioError:
+            _drop_mic()  # e.g. the PC slept, or the mic was unplugged: open a fresh stream and try once more
+            if attempt == 2:
+                raise
+        finally:
+            if not MIC_KEEP_OPEN:
+                _drop_mic()
+
+
+def _record(max_seconds, wait_seconds, quiet, end_silence):
+    import numpy as np
 
     block = int(SAMPLE_RATE * 0.1)  # 0.1 s blocks
+
     preroll = collections.deque(maxlen=3)  # keep the moment just before you started talking
     frames, started, silent_blocks = [], False, 0
     end_blocks = max(1, round((END_SILENCE if end_silence is None else end_silence) * 10))  # 0.1 s each
     if not quiet:
         print("  [listening... speak now]")
-    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=block) as stream:
-        ambient, _ = stream.read(3 * block)  # ~0.3 s of room noise sets the "talking" threshold
-        threshold = min(0.08, max(0.012, float(np.sqrt(np.mean(ambient ** 2))) * 3))
-        t0 = time.time()
-        while time.time() - t0 < max_seconds:
-            data, _ = stream.read(block)
-            data = data[:, 0]
-            loud = float(np.sqrt(np.mean(data ** 2))) > threshold
-            if not started:
-                preroll.append(data)
-                if loud:
-                    started = True
-                    frames.extend(preroll)
-                elif time.time() - t0 > wait_seconds:
-                    return None  # never heard anything
-                continue
-            frames.append(data)
-            silent_blocks = 0 if loud else silent_blocks + 1
-            if silent_blocks >= end_blocks:  # quiet for long enough = finished
-                break
-    return np.concatenate(frames) if frames else None
+    stream = _mic()
+    backlog = stream.read_available      # drop whatever piled up while we were talking or thinking
+    if backlog:
+        stream.read(backlog)
+    ambient, _ = stream.read(5 * block)  # ~0.5 s of room noise sets the "talking" threshold
+    # use the quietest 0.1 s block, so the tail of his own speech or a click can't inflate it
+    amb = min(float(np.sqrt(np.mean(b ** 2))) for b in np.split(ambient[:, 0], 5))
+    threshold = min(0.05, max(MIC_FLOOR, amb * 3 / MIC_SENSITIVITY))
+    t0 = time.time()
+    while time.time() - t0 < max_seconds:
+        data, _ = stream.read(block)
+        data = data[:, 0]
+        loud = float(np.sqrt(np.mean(data ** 2))) > threshold
+        if not started:
+            preroll.append(data)
+            if loud:
+                started = True
+                frames.extend(preroll)
+            elif time.time() - t0 > wait_seconds:
+                return None  # never heard anything
+            continue
+        frames.append(data)
+        silent_blocks = 0 if loud else silent_blocks + 1
+        if silent_blocks >= end_blocks:  # quiet for long enough = finished
+            break
+    if not frames:
+        return None
+    audio = np.concatenate(frames)
+    if MIC_GAIN != 1.0:
+        audio = np.clip(audio * MIC_GAIN, -1.0, 1.0)
+    return audio
 
 
 LAST_STT_SECONDS = 0.0  # how long the most recent speech recognition took
@@ -143,7 +199,7 @@ def transcribe(audio, quiet=False) -> str:
         return ""
     t0 = time.time()
     segments, _ = stt_model().transcribe(
-        audio, language=None if STT_LANG.lower() in ("", "auto") else STT_LANG, vad_filter=True, beam_size=1, condition_on_previous_text=False
+        audio, language=None if STT_LANG.lower() in ("", "auto") else STT_LANG, vad_filter=True, vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 500, "speech_pad_ms": 300}, beam_size=1, condition_on_previous_text=False
     )
     text = " ".join(s.text.strip() for s in segments).strip()
     LAST_STT_SECONDS = time.time() - t0
