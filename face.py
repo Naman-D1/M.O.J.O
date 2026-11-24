@@ -99,6 +99,13 @@ class Face:
     def emotion(self, name):
         pass  # the ball doesn't use moods; kept so jarvis.py can call it
 
+    def timers(self, items):
+        """The running timers, for the corner panel: [{"id", "label", "end" (epoch seconds), "total" (seconds)}]."""
+        self._emit(timers=items)
+
+    def timer_done(self, tid):
+        self._emit(timer_done=tid)
+
     def mouth(self, level):
         self._emit(mouth=round(max(0.0, min(1.0, float(level))), 3))
 

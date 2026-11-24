@@ -17,7 +17,7 @@ Say **"Mojo"** and ask for something.
 | **Files** | "Find my CN report", "open the latest invoice pdf", "show my resume in its folder" |
 | **Web** | Searches the web and answers from live results, opens links and Google searches |
 | **Media** | Plays YouTube, or real Spotify playback with Premium; pause, skip, go back |
-| **Everyday** | Timers announced out loud, exact maths ("what is 1280 times 720"), puts the PC to sleep, calls the cat |
+| **Everyday** | Timers shown as a glowing nixie-tube clock in the corner and announced out loud, exact maths ("what is 1280 times 720"), puts the PC to sleep, calls the cat |
 | **Screen** | "Summarise this page": reads your screen with the model's vision or OCR, only when asked |
 | **Code** | Writes code into real files (`.py`, `.cpp`, ...) and opens them in your editor |
 | **Look** | A transparent hologram ball (four shapes, your colours) that appears only when you call his name |
@@ -98,8 +98,9 @@ to keep it, then restart Mojo from the tray. `MOJO_ARGS` sets what the tray star
 | Voice | `JARVIS_VOICE` (`bm_daniel`, `bf_emma`, `am_adam`, ...), `JARVIS_VOICE_SPEED` (default 0.92), `JARVIS_HINDI_VOICE` |
 | Microphone | `JARVIS_MIC_SENSITIVITY` (default 1.6; raise it if he misses quiet speech), `JARVIS_MIC_GAIN`, `JARVIS_SILENCE` |
 | Listening | `JARVIS_FOLLOWUP` (seconds he keeps listening after an answer), `JARVIS_STT_MODEL` (`small.en` default, `small` for more accuracy) |
-| Games | `JARVIS_GAME_APPS="valorant=VALORANT-Win64-Shipping.exe"`, `JARVIS_NOT_GAMES`, `JARVIS_GAMES=0` to turn game mode off |
+| Games (Fortnite is built in) | `JARVIS_GAME_APPS="valorant=VALORANT-Win64-Shipping.exe"`, `JARVIS_NOT_GAMES`, `JARVIS_GAMES=0` to turn game mode off |
 | File search | `JARVIS_FIND_ROOTS="D:\Projects;E:\Notes"` adds folders (Documents, Downloads, Desktop, Pictures, Videos and Music are searched already) |
+| Timer panel | `JARVIS_TIMER_POS` (`top-right` default), `JARVIS_TIMER_SCALE` (1.0), `JARVIS_TIMER_COLOR` (`nixie` orange or `ball`), `JARVIS_TIMER_UI=0` to turn it off |
 | Ball | `JARVIS_BALL_SIZE`, `JARVIS_BALL_POS` (`bottom-right`, `top-left`, ...), `JARVIS_BALL_LINGER`, `JARVIS_BALL_QUALITY`; shape and colours from the tray |
 | Search region and code folder | `JARVIS_REGION="in-en"`, `JARVIS_CODE_DIR` (default `Documents\Mojo`) |
 
@@ -144,6 +145,7 @@ Your sign-in is saved in `.spotify_token.json` (git-ignored; never share it).
 | `mojo_tray.py` | System tray launcher and start-with-Windows |
 | `gamemode.py` | Detects running and full-screen games |
 | `filefinder.py` | Finds and opens files by name |
+| `timerpanel.py` | The nixie-tube timer panel |
 | `catcall.py` | Cat sounds |
 | `spotify.py` | Optional Spotify playback |
 | `docs/` | Screenshots and the intro video |

@@ -415,7 +415,8 @@ def face_state(name):
 # Apps that count as games when Mojo opens them (Steam games always do). Add non-Steam ones here or with
 #   JARVIS_GAME_APPS="valorant=VALORANT-Win64-Shipping.exe,minecraft"
 # The part after "=" is the game's program name (Task Manager > Details); it lets Mojo see when it closes.
-GAME_APPS = {}
+BUILTIN_GAME_APPS = {"fortnite": "FortniteClient-Win64-Shipping.exe"}   # known non-Steam games, counted with no setup
+GAME_APPS = dict(BUILTIN_GAME_APPS)
 for _entry in os.environ.get("JARVIS_GAME_APPS", "").split(","):
     _name, _, _exe = _entry.partition("=")
     if _name.strip():
@@ -660,10 +661,19 @@ def _fmt_secs(n: int) -> str:
     return " ".join(parts) or "0 seconds"
 
 
+def _push_timers():
+    """Show the running timers in the corner panel (ball.py)."""
+    if FACE:
+        FACE.timers([{"id": tid, "label": t["label"], "end": t["end"], "total": t["total"]} for tid, t in TIMERS.items()])
+
+
 def _timer_done(tid):
     t = TIMERS.pop(tid, None)
     if not t:
         return
+    if FACE:
+        FACE.timer_done(tid)
+        _push_timers()
     label = t["label"]
     line = f"Your {label} timer is up, {random.choice(ADDRESS)}." if label else f"Your timer is up, {random.choice(ADDRESS)}."
     print(f"\n  [timer] {line}")
@@ -695,8 +705,9 @@ def set_timer(seconds: int, label: str = "") -> str:
     label = (label or "").strip()[:40]
     th = threading.Timer(seconds, _timer_done, args=(tid,))
     th.daemon = True
-    TIMERS[tid] = {"label": label, "end": time.time() + seconds, "timer": th}
+    TIMERS[tid] = {"label": label, "end": time.time() + seconds, "timer": th, "total": seconds}
     th.start()
+    _push_timers()
     return f"Timer set for {_fmt_secs(seconds)}" + (f" ({label})" if label else "") + "."
 
 
@@ -715,6 +726,7 @@ def cancel_timers(label: str = "") -> str:
     hit = [tid for tid, t in TIMERS.items() if not label or label in t["label"].lower()]
     for tid in hit:
         TIMERS.pop(tid)["timer"].cancel()
+    _push_timers()
     return f"Cancelled {len(hit)} timer{'s' if len(hit) != 1 else ''}." if hit else "There was no matching timer."
 
 
@@ -1586,9 +1598,10 @@ def main():
     from_followup = False   # the request being handled came from a follow-up
     print(f"{NAME} ready (model: {MODEL}). Type 'exit' to quit, '/apps' to list what I can open.")
     print(describe_catalog())
-    if GAME_APPS:
-        print("Also treated as games: " + ", ".join(
-            CATALOG[k]["name"] if k in CATALOG else f"{k} (not found in /apps!)" for k in GAME_APPS))
+    shown_games = [CATALOG[k]["name"] if k in CATALOG else f"{k} (not found in /apps!)"
+                   for k in GAME_APPS if k in CATALOG or k not in BUILTIN_GAME_APPS]
+    if shown_games:
+        print("Also treated as games: " + ", ".join(shown_games))
     if hands_free:
         print(f"Listening. Say \"{voice.WAKE_WORDS[0].title()}\" and then your request. Ctrl+C to quit.")
         if GAME_MODE:

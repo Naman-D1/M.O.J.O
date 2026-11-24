@@ -1007,6 +1007,14 @@ def run_overlay(demo=False):
             p.drawImage(QRectF(c - side / 2, c - side / 2, side, side), self.frame)
             p.end()
 
+    panel = [None]
+    if os.environ.get("JARVIS_TIMER_UI", "1") != "0":
+        try:  # the timer panel is optional: if it can't start, the ball carries on without it
+            from timerpanel import TimerPanel
+            panel[0] = "pending"
+        except Exception as e:
+            print("ball: no timer panel (", e, ")", file=sys.stderr)
+
     class Reader(QThread):  # reads state changes sent by jarvis.py, one JSON line each
         message = Signal(dict)
         closed = Signal()
@@ -1021,6 +1029,11 @@ def run_overlay(demo=False):
 
     app = QApplication(sys.argv[:1])
     win = Overlay()
+    if panel[0] == "pending":
+        panel[0] = TimerPanel()
+
+    def panel_color():  # the panel wears the ball's "idle" colour (gold when that is "original")
+        return _rgb(FORCE_COLOR or STATE_COLOR.get("idle", "original"))
     last = [time.perf_counter()]
 
     def tick():
@@ -1050,6 +1063,19 @@ def run_overlay(demo=False):
     timer.setInterval(16)  # as fast as the picture can be drawn, up to about 60 a second; the motion follows real time
     timer.timeout.connect(tick)
 
+    def route(m):  # timer news goes to the panel, everything else to the ball
+        p = panel[0]
+        if p is not None:
+            if "timers" in m:
+                p.set_color(panel_color())
+                p.set_timers(m["timers"])
+            if "timer_done" in m:
+                p.done(m["timer_done"])
+            if "state" in m:
+                p.set_hidden(m["state"] == "sleeping")  # a game is on: keep the screen clear
+        if any(k in m for k in ("state", "mouth")) or not any(k in m for k in ("timers", "timer_done")):
+            wake(m)
+
     def wake(m):
         ctrl.on_message(m)
         if ctrl.wants_visible() and not timer.isActive():
@@ -1068,6 +1094,8 @@ def run_overlay(demo=False):
             return
         seen[0] = m
         changed = load_colors()
+        if panel[0] is not None:
+            panel[0].set_color(panel_color())
         if SHAPE != cur["shape"]:  # a new shape picked in the tray: swap it in
             try:
                 cur["r"], cur["px"] = build(SHAPE)
@@ -1090,7 +1118,7 @@ def run_overlay(demo=False):
             msg = Signal(dict)
 
         feeder = Feeder()
-        feeder.msg.connect(wake)  # signals cross threads safely; QTimer.singleShot from a plain thread does not
+        feeder.msg.connect(route)  # signals cross threads safely; QTimer.singleShot from a plain thread does not
 
         def run_demo():
             import random
@@ -1107,7 +1135,7 @@ def run_overlay(demo=False):
         threading.Thread(target=run_demo, daemon=True).start()
     else:
         reader = Reader()
-        reader.message.connect(wake)
+        reader.message.connect(route)
         reader.closed.connect(app.quit)
         reader.start()
     sys.exit(app.exec())
