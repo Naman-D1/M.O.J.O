@@ -4,6 +4,7 @@ Is a game running right now? (Windows). Used by jarvis.py to stop listening and 
 It counts as a game when any of these is true:
   * a program is running from a Steam library folder (...\\steamapps\\common\\...)
   * a program from your own list is running:   JARVIS_GAME_EXES="VALORANT-Win64-Shipping.exe,eldenring.exe"
+    (Fortnite is already on the list)
   * Windows reports a full-screen DirectX app (the same signal Windows uses to hold back notifications)
 
 Things from Steam that are not games are ignored (Wallpaper Engine, Blender and so on), by program name and by
@@ -17,7 +18,9 @@ import ctypes
 import os
 import sys
 
-EXTRA_EXES = {n.strip().lower() for n in os.environ.get("JARVIS_GAME_EXES", "").split(",") if n.strip()}
+# non-Steam games that are counted with no setup (add your own with JARVIS_GAME_EXES)
+BUILTIN_EXES = {"fortniteclient-win64-shipping.exe"}
+EXTRA_EXES = BUILTIN_EXES | {n.strip().lower() for n in os.environ.get("JARVIS_GAME_EXES", "").split(",") if n.strip()}
 IGNORE = {
     "wallpaper32.exe", "wallpaper64.exe", "wallpaperservice32.exe", "webwallpaper32.exe",  # Wallpaper Engine
     "blender.exe", "blender-launcher.exe", "aseprite.exe", "krita.exe", "obs64.exe",
