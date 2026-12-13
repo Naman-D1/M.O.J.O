@@ -16,7 +16,7 @@ Settings (environment variables, all optional):
     JARVIS_BALL_LINGER    seconds it stays after Mojo finishes, default 2.5
     JARVIS_BALL_QUALITY   low, medium (default) or high: how big the generated shapes are drawn and how many light streaks
     JARVIS_BALL_SHARP     0 to 1, how crisp the generated shapes are (see SHARPNESS in the colour panel)
-    JARVIS_BALL_SHAPE     ball, hologram, crystal or dodecahedron (see SHAPE in the colour panel)
+    JARVIS_BALL_SHAPE     ball, hologram, crystal, dodecahedron or gem (see SHAPE in the colour panel)
     JARVIS_BALL_COLOR     one colour for every state (a PALETTE name or #rrggbb); overrides STATE_COLOR below
 
 Colours and shape: right-click Mojo's tray icon > Colour / Shape (changes show at once), or edit the COLOUR PANEL just
@@ -61,8 +61,10 @@ STATE_COLOR = {
 #    "hologram" = the generated ball of light streaks
 #    "crystal"  = a six-sided crystal with hexagonal rings; only its inner crystal swells when he speaks
 #    "dodecahedron" = twelve five-sided faces with soft edges and hexagonal rings; behaves like the crystal
+#    "gem"      = a tall five-sided bipyramid in crisp lines, a smaller one turning inside, a neural network
+#                 around its core, a scan plane and HUD rings; voice bars rise around it while he speaks
 SHAPE = "ball"
-SHAPES = ("ball", "hologram", "crystal", "dodecahedron")
+SHAPES = ("ball", "hologram", "crystal", "dodecahedron", "gem")
 
 # 4. SHARPNESS of the generated shapes (hologram, crystal, dodecahedron; the video ball is left as it is).
 #    0 = the old soft, glowing look, 1 = crisp thin lines with almost no haze. They are also drawn at the full
@@ -574,6 +576,249 @@ class CrystalRenderer(Renderer):
 
 
 
+# ---------------------------------------------------------------- the gem (a 3D rhombus with an AI core)
+class GemRenderer(Renderer):
+    """A tall octahedron (a 3D rhombus) drawn as crisp lines of light, with a smaller one counter-rotating inside
+    and a small neural network around its core.
+
+    Data pulses run along the network's links, a scan plane sweeps down through the crystal, clean HUD rings with
+    tick marks turn around its waist, and a ring of voice bars rises around it while he speaks."""
+
+    RAD, TOP = 0.74, 1.20                  # corner radius at the waist, height of each tip
+    SIDES = 5                              # 4 = a 3D rhombus (octahedron); 5 or 6 = pentagonal / hexagonal bipyramid
+    BARS = 64                              # voice bars around the waist
+    GROW, LIFT = 1.0, 0.0
+
+    def __init__(self, size=288, quality=1.0, seed=5):
+        super().__init__(size, quality, seed)
+        rng = np.random.default_rng(seed)
+        tau = 2 * math.pi
+        N = self.SIDES
+        a4 = np.arange(N) * tau / N
+        E = np.stack([np.cos(a4) * self.RAD, np.zeros(N), np.sin(a4) * self.RAD], axis=1)
+        U, D = np.array([0.0, self.TOP, 0.0]), np.array([0.0, -self.TOP, 0.0])
+        edges = []  # (start, end, how bright)
+        for k in range(N):
+            k1 = (k + 1) % N
+            edges += [(E[k], E[k1], 1.0), (U, E[k], 1.0), (D, E[k], 1.0)]
+            mid = (E[k] + E[k1]) / 2
+            edges += [(U, mid, 0.22), (D, mid, 0.22)]               # a faint line down the middle of each face
+            for h in (0.25, 0.5, 0.75):                              # faint contour rings across the faces
+                for tip in (U, D):
+                    edges.append((tip + (E[k] - tip) * h, tip + (E[k1] - tip) * h, 0.20 if h != 0.5 else 0.30))
+        self.Y_GT = self.Y_GB = 0.0
+        self.E0 = np.array([e[0] for e in edges], dtype=np.float32)
+        self.E1 = np.array([e[1] for e in edges], dtype=np.float32)
+        lens = np.linalg.norm(self.E1 - self.E0, axis=1)
+        per_unit = max(90, int(size * 0.62))
+        pts, wts = [], []
+        for (a, b, bright), ln in zip(edges, lens):
+            n = max(4, int(ln * per_unit))
+            s = (np.arange(n) + 0.5) / n
+            pts.append(a[None, :] + (b - a)[None, :] * s[:, None])
+            wts.append(np.full(n, bright, dtype=np.float32))
+        self.f_p = np.concatenate(pts).astype(np.float32)
+        self.f_w = np.concatenate(wts) ** 1.6 * np.float32(0.15 * 120.0 / per_unit)
+        self.f_ph = (self.f_p[:, 0] * 2.1 + self.f_p[:, 2] * 1.3).astype(np.float32)
+        self.corners = np.concatenate([E, [U, D]]).astype(np.float32)
+        # the inner crystal: only its 12 main edges
+        main = [(e0, e1) for (e0, e1, br) in edges if br == 1.0]
+        ip = []
+        for a, b in main:
+            n = max(4, int(np.linalg.norm(b - a) * per_unit * 0.5))
+            s = (np.arange(n) + 0.5) / n
+            ip.append(a[None, :] + (b - a)[None, :] * s[:, None])
+        self.in_p = np.concatenate(ip).astype(np.float32)
+        self.in_w = np.float32(0.16 * 120.0 / per_unit / 0.5)
+        # light streaks that glide along the edges
+        n = int(170 * quality)
+        self.s_e = rng.choice(np.flatnonzero(np.array([e[2] for e in edges]) >= 0.99), n)
+        self.s_pos = rng.uniform(0, 1, n).astype(np.float32)
+        self.s_om = (rng.uniform(0.15, 0.6, n) * rng.choice([-1, 1], n) / np.maximum(0.3, lens[self.s_e])).astype(np.float32)
+        self.s_len = (rng.uniform(0.06, 0.16, n) / np.maximum(0.3, lens[self.s_e])).astype(np.float32)
+        self.s_gain = rng.uniform(0.6, 1.3, n).astype(np.float32)
+        # the neural network inside: nodes, the links between them, and pulses running along the links
+        nn = 26
+        yy = rng.uniform(-0.62, 0.62, nn)
+        rr = self._hull(yy) * 0.62 * np.sqrt(rng.uniform(0.05, 1.0, nn))
+        aa = rng.uniform(0, tau, nn)
+        nodes = np.stack([np.cos(aa) * rr, yy, np.sin(aa) * rr], axis=1)
+        nodes = np.concatenate([[[0.0, 0.0, 0.0]], nodes]).astype(np.float32)   # node 0 is the core
+        d = np.linalg.norm(nodes[:, None] - nodes[None], axis=2)
+        links = set()
+        for i in range(len(nodes)):
+            for j in np.argsort(d[i])[1:3 if i else 7]:
+                links.add((min(i, j), max(i, j)))
+        self.nodes = nodes
+        self.n_ph = rng.uniform(0, tau, len(nodes)).astype(np.float32)
+        self.links = np.array(sorted(links))
+        self.l_a, self.l_b = nodes[self.links[:, 0]], nodes[self.links[:, 1]]
+        ll = np.linalg.norm(self.l_b - self.l_a, axis=1)
+        lp, li = [], []
+        for k, ln in enumerate(ll):
+            m = max(3, int(ln * per_unit * 0.55))
+            s = (np.arange(m) + 0.5) / m
+            lp.append(self.l_a[k] + (self.l_b[k] - self.l_a[k]) * s[:, None])
+            li.append(np.full(m, ln, dtype=np.float32))
+        self.lk_p = np.concatenate(lp).astype(np.float32)
+        self.lk_w = np.float32(0.13 * 120.0 / per_unit / 0.55)
+        np_ = 2 * len(self.links)
+        self.p_link = np.tile(np.arange(len(self.links)), 2)
+        self.p_ph = rng.uniform(0, 1, np_).astype(np.float32)
+        self.p_om = (rng.uniform(0.35, 0.8, np_) * np.where(np.arange(np_) < len(self.links), 1, -1)).astype(np.float32)
+        # voice bars: each has its own wobble so the ring looks like a live waveform
+        self.b_ph = rng.uniform(0, tau, (self.BARS, 3)).astype(np.float32)
+        self.b_fr = rng.uniform(4, 11, (self.BARS, 3)).astype(np.float32)
+        self.ring_clock, self.last_t = 0.0, 0.0
+
+    def _hull(self, y):
+        """Radius of the stone at height y."""
+        y = np.asarray(y, dtype=np.float32)
+        return np.clip(self.RAD * (1 - np.abs(y) / self.TOP), 0.0, self.RAD)
+
+    def render(self, t, spin, scale=1.0, level=0.0, mix=0.0, fade=1.0, shock=0.0, tint=None, tint_amt=0.0):
+        K, tau = self.K, 2 * math.pi
+        scale = scale / (1 + 0.32 * level)   # the stone keeps its size; the core and the voice bars carry his voice
+        dt, self.last_t = min(0.2, max(0.0, t - self.last_t)), t
+        self.ring_clock += dt * (1.0 + 1.8 * mix + 2.5 * level)
+        rc = self.ring_clock
+        busy = 1.0 + 1.6 * mix + 1.2 * level
+        view = _rot_x(0.36 + 0.08 * math.sin(t * 0.31))
+        R = view @ _rot_y(spin * 0.8)
+        pts, wts, hues = [], [], []
+        body_p, body_w, body_h = [], [], []
+
+        # --- the scan plane: sweeps down through the stone (faster while he thinks)
+        span = 2 * self.TOP + 0.3
+        scan = self.TOP + 0.15 - ((t * (0.30 + 0.45 * mix)) % 1.0) * span
+
+        def scan_boost(y):
+            return np.exp(-((y - scan) / 0.035) ** 2)
+
+        # --- the cut: crisp edges, with a slow shimmer and the scan line lighting them up
+        sh = 0.75 + 0.25 * np.sin(t * 1.3 + self.f_ph * 2.0)
+        body_p.append(self.f_p); body_w.append(self.f_w * sh * (1 + 3.0 * scan_boost(self.f_p[:, 1])))
+        body_h.append(np.full(len(self.f_p), 0.80, dtype=np.float32))
+        # streaks gliding along the edges
+        KS = 18
+        s = (self.s_pos + self.s_om * t * busy)[:, None] + (np.arange(KS) / (KS - 1) - 0.5)[None, :] * self.s_len[:, None]
+        s = np.mod(s, 1.0)
+        a, b = self.E0[self.s_e], self.E1[self.s_e]
+        P = a[:, None, :] + (b - a)[:, None, :] * s[..., None]
+        taper = np.sin(np.pi * (np.arange(KS) + 0.5) / KS)[None, :]
+        body_p.append(P.reshape(-1, 3)); body_w.append(((self.s_gain * 0.40 * K / KS)[:, None] * taper).reshape(-1))
+        body_h.append(np.full(P.shape[0] * KS, 0.93, dtype=np.float32))
+        # bright corners
+        body_p.append(np.repeat(self.corners, 4, axis=0)); body_w.append(np.full(len(self.corners) * 4, 0.30, dtype=np.float32))
+        body_h.append(np.full(len(self.corners) * 4, 0.98, dtype=np.float32))
+        # the slice the scan plane cuts through the stone
+        r_scan = float(self._hull(scan))
+        if r_scan > 0.02 and abs(scan) < self.TOP:
+            th = np.linspace(0, tau, 180, endpoint=False)
+            k4 = tau / self.SIDES
+            rq = r_scan * math.cos(k4 / 2) / np.cos((th % k4) - k4 / 2)   # the slice of an octahedron is a square
+            sl = np.stack([np.cos(th) * rq, np.full(180, scan), np.sin(th) * rq], axis=1)
+            body_p.append(sl.astype(np.float32)); body_w.append(np.full(180, 0.10 + 0.06 * mix, dtype=np.float32))
+            body_h.append(np.full(180, 0.72, dtype=np.float32))
+
+        # --- the network: faint links, blinking nodes, pulses of data running between them
+        body_p.append(self.lk_p); body_w.append(np.full(len(self.lk_p), self.lk_w * (1 + 0.6 * mix), dtype=np.float32))
+        body_h.append(np.full(len(self.lk_p), 0.55, dtype=np.float32))
+        blink = 0.35 + 0.65 * (0.5 + 0.5 * np.sin(t * 2.4 + self.n_ph)) ** 3
+        body_p.append(np.repeat(self.nodes, 4, axis=0)); body_w.append(np.repeat(0.16 * blink * 1.5 * (1 + 0.8 * level), 4).astype(np.float32))
+        body_h.append(np.full(len(self.nodes) * 4, 0.95, dtype=np.float32))
+        f = np.mod(self.p_ph + self.p_om * t * busy, 1.0)[:, None] + (np.arange(K) / (K - 1) - 1.0)[None, :] * 0.10
+        f = np.clip(f, 0, 1)
+        la, lb = self.l_a[self.p_link], self.l_b[self.p_link]
+        P = la[:, None, :] + (lb - la)[:, None, :] * f[..., None]
+        tail = ((np.arange(K) + 1) / K)[None, :] ** 2
+        pw = 0.30 * (0.8 + 0.9 * mix + 1.2 * level)
+        body_p.append(P.reshape(-1, 3)); body_w.append(np.repeat(np.full(len(f), pw, dtype=np.float32)[:, None] * tail, 1, axis=0).reshape(-1))
+        body_h.append(np.full(P.shape[0] * K, 0.97, dtype=np.float32))
+
+        bp = np.concatenate(body_p).astype(np.float32) * self.GROW
+        bp[:, 1] += self.LIFT
+        pts.append(bp @ R.T); wts.append(np.concatenate(body_w).astype(np.float32)); hues.append(np.concatenate(body_h))
+
+        # --- a smaller crystal inside, turning the other way; it swells and brightens with his voice
+        bloom = 1.0 + 0.9 * level
+        R_in = view @ _rot_y(-spin * 1.7) @ _rot_x(0.15 * math.sin(t * 0.6))
+        pts.append((self.in_p * (0.38 * (1 + 0.45 * level))) @ R_in.T)
+        wts.append(np.full(len(self.in_p), self.in_w * (1 + 1.4 * level), dtype=np.float32))
+        hues.append(np.full(len(self.in_p), 0.92, dtype=np.float32))
+        # --- the core: a small bright heart that swells with his voice
+        a_core = t * 2.2 / (0.25 + self.core_r) + self.phase[: len(self.core_r)]
+        cc = self.core_dir * self.core_r[:, None] * 0.55
+        core = np.stack([cc[:, 0] * np.cos(a_core) - cc[:, 2] * np.sin(a_core), cc[:, 1], cc[:, 0] * np.sin(a_core) + cc[:, 2] * np.cos(a_core)], axis=1)
+        pts.append((core * bloom @ R.T).astype(np.float32)); wts.append(np.full(len(core), 0.55 + 1.4 * level, dtype=np.float32)); hues.append(self.core_hue)
+        th = np.linspace(0, tau, 120, endpoint=False)
+        halo = np.stack([np.cos(th), np.sin(th), np.zeros(120)], axis=1) * (0.16 + 0.10 * level) 
+        pts.append(halo.astype(np.float32)); wts.append(np.full(120, 0.10 + 0.25 * level, dtype=np.float32)); hues.append(np.full(120, 0.9, dtype=np.float32))
+
+        # --- voice bars around the waist (only while he speaks)
+        if level > 0.02:
+            ang = np.arange(self.BARS) * tau / self.BARS + spin * 0.8
+            wob = (np.sin(t * self.b_fr + self.b_ph).mean(axis=1) * 0.5 + 0.5)
+            ln = 0.04 + 0.30 * level * wob ** 1.5
+            m = 10
+            r = self.RAD + 0.14 + (np.arange(m) / (m - 1))[None, :] * ln[:, None]
+            bars = np.stack([np.cos(ang)[:, None] * r, np.full_like(r, (self.Y_GT + self.Y_GB) / 2 + self.LIFT / self.GROW), np.sin(ang)[:, None] * r], axis=-1) * self.GROW
+            pts.append((bars.reshape(-1, 3) @ view.T).astype(np.float32))
+            wts.append(np.full(self.BARS * m, 0.16 * min(1.0, level * 3), dtype=np.float32))
+            hues.append(np.full(self.BARS * m, 0.9, dtype=np.float32))
+
+        # --- HUD rings: clean circles with tick marks, a few turning arcs, and a dotted data ring (around the waist)
+        hud_from = len(pts)
+        def circle(radius, n, tilt_x, tilt_z, prec, phase=0.0):
+            th = np.arange(n) / n * tau + phase
+            p = np.stack([np.cos(th), np.sin(th), np.zeros(n)], axis=1) * radius
+            M = view @ _rot_y(prec) @ _rot_x(tilt_x) @ _rot_z(tilt_z)
+            return th, (p @ M.T).astype(np.float32), M
+
+        # ring 1: a thin circle with 72 ticks and a bright sweep travelling round it
+        th, p, M = circle(1.30, 520, 1.32 + 0.10 * math.sin(t * 0.5), 0.0, 0.18 * rc)
+        sweep = np.exp(3.2 * (np.cos(th - rc * 1.4) - 1))
+        pts.append(p); wts.append((0.035 + 0.30 * sweep).astype(np.float32)); hues.append(np.full(len(p), 0.80, dtype=np.float32))
+        ta = np.repeat(np.arange(72) * tau / 72, 5)
+        major = (np.arange(72) % 6 == 0)
+        tl = np.where(np.repeat(major, 5), 0.075, 0.035)
+        tr = 1.30 + np.tile(np.linspace(0, 1, 5), 72) * tl
+        tick = np.stack([np.cos(ta) * tr, np.sin(ta) * tr, np.zeros_like(ta)], axis=1) @ M.T
+        pts.append(tick.astype(np.float32)); wts.append(np.where(np.repeat(major, 5), 0.10, 0.05).astype(np.float32))
+        hues.append(np.full(len(tick), 0.85, dtype=np.float32))
+        # two satellites riding ring 1, each with a short trail
+        for k in range(2):
+            sa = rc * 0.9 + k * math.pi + np.linspace(-0.35, 0, 14)
+            sat = np.stack([np.cos(sa), np.sin(sa), np.zeros(14)], axis=1) * 1.30 @ M.T
+            pts.append(sat.astype(np.float32)); wts.append((np.linspace(0, 1, 14) ** 2 * 0.55).astype(np.float32))
+            hues.append(np.full(14, 0.98, dtype=np.float32))
+        # ring 2: three arcs turning the other way
+        th, p, M = circle(1.16, 420, 1.05, 0.4, -0.25 * rc + 1.7, phase=-0.6 * rc)
+        arcs = (np.mod(th - (-0.6 * rc), tau / 3) < tau / 3 * 0.62).astype(np.float32)
+        pts.append(p); wts.append((0.10 * arcs + 0.012).astype(np.float32)); hues.append(np.full(len(p), 0.75, dtype=np.float32))
+        # ring 3: a wide, slow, dotted data ring with a binary-looking pattern
+        th, p, M = circle(1.46, 240, 1.45, -0.3, 0.07 * rc + 0.8, phase=0.12 * rc)
+        bits = ((np.arange(240) * 7919 // 13) % 5 > 1).astype(np.float32)
+        pts.append(p); wts.append((0.07 * bits).astype(np.float32)); hues.append(np.full(len(p), 0.70, dtype=np.float32))
+
+        off = (view @ np.array([0.0, (self.Y_GT + self.Y_GB) / 2 * self.GROW + self.LIFT, 0.0])).astype(np.float32)
+        for i in range(hud_from, len(pts)):
+            pts[i] = pts[i] + off
+
+        # --- wake ripple: octagons spreading out from the waist
+        if shock > 0.01:
+            th = np.linspace(0, tau, 320, endpoint=False)
+            k8 = tau / self.SIDES
+            for pr, strength in _ripple_steps(shock):
+                rr = (0.85 + pr * 0.60) * math.cos(k8 / 2) / np.cos((th % k8) - k8 / 2)
+                ripple = np.stack([np.cos(th) * rr, np.full(320, (self.Y_GT + self.Y_GB) / 2 * self.GROW + self.LIFT), np.sin(th) * rr], axis=1) @ view.T
+                pts.append(ripple.astype(np.float32)); wts.append(np.full(320, 0.55 * strength, dtype=np.float32))
+                hues.append(np.full(320, 0.95, dtype=np.float32))
+
+        return self._draw(np.concatenate(pts), np.concatenate(wts), np.clip(np.concatenate(hues), 0, 1), scale, mix, fade,
+                          tint, tint_amt, haze=0.06)
+
+
 # ---------------------------------------------------------------- the dodecahedron (twelve five-sided faces)
 def _polygon(th, r, n):
     """Points on a flat regular n-sided outline (z = 0) of corner radius r, at angles th."""
@@ -965,6 +1210,8 @@ def run_overlay(demo=False):
             return CrystalRenderer(gen_px, density), gen_px
         if shape == "dodecahedron":
             return DodecaRenderer(gen_px, density), gen_px
+        if shape == "gem":
+            return GemRenderer(gen_px, density), gen_px
         if shape == "ball":
             try:
                 r = VideoRenderer(density)

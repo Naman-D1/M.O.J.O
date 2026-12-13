@@ -45,7 +45,8 @@ CONFIRM_BEFORE_OPENING_APPS = True   # (skipped in hands-free mode: you already 
 HANDS_FREE = False                   # set by --listen
 SPEAKER = None                       # the voice, when speaking is on
 voice_module = None                  # the voice.py module, when speaking/listening is on
-# Closing always asks for confirmation: it can lose unsaved work.
+# Closing and sleeping no longer ask first: if you gave the order, you meant it. Closing is still polite (no force kill),
+# so apps get the chance to ask about unsaved work themselves.
 
 SYSTEM_PROMPT = (
     # ---- who you are
@@ -84,6 +85,8 @@ SYSTEM_PROMPT = (
     "web_lookup: when you need facts to answer a question yourself; open_google_search: when the user just wants "
     "to see results in their browser. "
     "set_timer, list_timers, cancel_timers: 'remind me in ten minutes', 'set a five minute timer for tea'. "
+    "pause_timer, resume_timer: 'pause the timer', 'hold my tea timer', 'resume the timer'; these are for countdown "
+    "timers only, so 'pause' for music or a video is spotify_control. "
     "play_media: 'play something by Coldplay', 'put on a lo-fi video'; spotify_control: pause, resume, skip, go back. "
     "read_screen: 'what's on my screen', 'read this'; call it, then give a short spoken summary of what it returned. "
     "find_file: 'find my CN report', 'open the latest invoice pdf', 'show my resume in its folder'; pass the words "
@@ -580,8 +583,6 @@ def close_app(name: str) -> str:
     label = spec["name"]
     if spec["kind"] == "manual" and spec.get("proc") is None:
         return f"Closing {label} is not allowed."
-    if not ask_yes_no(f"Close {label}, {random.choice(ADDRESS)}? Unsaved work may be lost."):
-        return "User declined to close the app."
     system = platform.system()
     try:
         if spec["kind"] in ("steam", "steamapp", "shortcut"):
@@ -619,8 +620,7 @@ def _suspend_now():
 
 
 def sleep_pc() -> str:
-    if not ask_yes_no(f"Put the computer to sleep, {random.choice(ADDRESS)}?"):
-        return "User declined to sleep the computer."
+    # No confirmation: if you asked for sleep, you meant it. He says goodnight, then sleeps after SLEEP_DELAY.
     threading.Timer(SLEEP_DELAY, _suspend_now).start()
     return "Putting the computer to sleep."
 
@@ -664,7 +664,60 @@ def _fmt_secs(n: int) -> str:
 def _push_timers():
     """Show the running timers in the corner panel (ball.py)."""
     if FACE:
-        FACE.timers([{"id": tid, "label": t["label"], "end": t["end"], "total": t["total"]} for tid, t in TIMERS.items()])
+        FACE.timers([{"id": tid, "label": t["label"], "end": t["end"], "total": t["total"],
+                      "paused": t["paused"], "left": t["left"]} for tid, t in TIMERS.items()])
+
+
+_ACTIVITY = [0.0]   # when you last said something to Mojo; a finished timer only repeats itself if you haven't
+TIMER_UP = ["Your {label}timer is up, {t}.", "{t}, your {label}timer has finished.", "Time's up, {t}. That was your {label}timer.",
+            "Your {label}timer has run out, {t}."]
+TIMER_NUDGE = ["Just a gentle reminder, {t}: your {label}timer finished a moment ago.",
+               "Forgive the interruption, {t}. Your {label}timer ended a little while ago."]
+
+
+def _chime():
+    """A soft two-note bell instead of a harsh beep."""
+    try:
+        import io
+        import wave
+        import numpy as np
+        import winsound
+        rate = 22050
+        out = np.zeros(int(rate * 1.9), dtype=np.float32)
+        for start, freq in ((0.0, 659.25), (0.38, 880.0)):   # E5 then A5
+            t = np.arange(int(rate * 1.5)) / rate
+            bell = (np.sin(2 * np.pi * freq * t) + 0.35 * np.sin(2 * np.pi * freq * 2.76 * t) * np.exp(-t * 9)) * np.exp(-t * 3.2)
+            bell *= np.minimum(1.0, t / 0.008)   # no click at the start
+            a = int(start * rate)
+            out[a:a + len(bell)] += bell[: len(out) - a]
+        pcm = (np.clip(out * 0.28, -1, 1) * 32767).astype("<i2")
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(pcm.tobytes())
+        winsound.PlaySound(buf.getvalue(), winsound.SND_MEMORY)
+    except Exception:
+        pass
+
+
+def _announce(line):
+    if SPEAKER:
+        try:
+            face_state("speaking")
+            SPEAKER.say(line)
+            SPEAKER.wait()
+        except Exception as e:
+            print(f"  [timer announce failed: {e}]")
+
+
+def _nudge(label, finished_at):
+    if _ACTIVITY[0] > finished_at:   # you've already spoken to Mojo since: no need
+        return
+    line = random.choice(TIMER_NUDGE).format(label=f"{label} " if label else "", t=random.choice(ADDRESS))
+    print(f"\n  [timer] {line}")
+    _announce(line)
 
 
 def _timer_done(tid):
@@ -675,22 +728,14 @@ def _timer_done(tid):
         FACE.timer_done(tid)
         _push_timers()
     label = t["label"]
-    line = f"Your {label} timer is up, {random.choice(ADDRESS)}." if label else f"Your timer is up, {random.choice(ADDRESS)}."
+    finished_at = time.time()
+    line = random.choice(TIMER_UP).format(label=f"{label} " if label else "", t=random.choice(ADDRESS))
     print(f"\n  [timer] {line}")
-    try:
-        import winsound
-        for _ in range(2):
-            winsound.Beep(1000, 200)
-    except Exception:
-        pass
-    if SPEAKER:
-        try:
-            face_state("speaking")
-            SPEAKER.say(line)
-            SPEAKER.say(line)  # twice, in case you were away from the desk
-            SPEAKER.wait()
-        except Exception as e:
-            print(f"  [timer announce failed: {e}]")
+    _chime()
+    _announce(line)
+    nudge = threading.Timer(45.0, _nudge, args=(label, finished_at))   # once, only if you haven't responded
+    nudge.daemon = True
+    nudge.start()
 
 
 def set_timer(seconds: int, label: str = "") -> str:
@@ -705,7 +750,7 @@ def set_timer(seconds: int, label: str = "") -> str:
     label = (label or "").strip()[:40]
     th = threading.Timer(seconds, _timer_done, args=(tid,))
     th.daemon = True
-    TIMERS[tid] = {"label": label, "end": time.time() + seconds, "timer": th, "total": seconds}
+    TIMERS[tid] = {"label": label, "end": time.time() + seconds, "timer": th, "total": seconds, "paused": False, "left": None}
     th.start()
     _push_timers()
     return f"Timer set for {_fmt_secs(seconds)}" + (f" ({label})" if label else "") + "."
@@ -716,9 +761,47 @@ def list_timers() -> str:
         return "No timers are running."
     bits = []
     for t in sorted(TIMERS.values(), key=lambda t: t["end"]):
-        left = max(0, t["end"] - time.time())
-        bits.append(f"{t['label'] + ': ' if t['label'] else ''}{_fmt_secs(left)} left")
+        left = t["left"] if t["paused"] else max(0, t["end"] - time.time())
+        bits.append(f"{t['label'] + ': ' if t['label'] else ''}{_fmt_secs(left)} left" + (" (paused)" if t["paused"] else ""))
     return "Timers: " + "; ".join(bits) + "."
+
+
+def _matching(label, want_paused):
+    label = (label or "").strip().lower()
+    return [tid for tid, t in TIMERS.items()
+            if t["paused"] == want_paused and (not label or label in t["label"].lower())]
+
+
+def pause_timer(label: str = "") -> str:
+    hit = _matching(label, False)
+    for tid in hit:
+        t = TIMERS[tid]
+        t["timer"].cancel()
+        t["left"], t["paused"] = max(1.0, t["end"] - time.time()), True
+    if not hit:
+        return "There is no running timer to pause." if not _matching(label, True) else "That timer is already paused."
+    _push_timers()
+    if len(hit) == 1:
+        t = TIMERS[hit[0]]
+        return f"Paused {t['label'] + ' ' if t['label'] else ''}timer ({_fmt_secs(t['left'])} left)."
+    return f"Paused {len(hit)} timers."
+
+
+def resume_timer(label: str = "") -> str:
+    hit = _matching(label, True)
+    for tid in hit:
+        t = TIMERS[tid]
+        th = threading.Timer(t["left"], _timer_done, args=(tid,))
+        th.daemon = True
+        t.update(timer=th, end=time.time() + t["left"], paused=False)
+        th.start()
+    if not hit:
+        return "There is no paused timer to resume."
+    _push_timers()
+    if len(hit) == 1:
+        t = TIMERS[hit[0]]
+        return f"Resumed {t['label'] + ' ' if t['label'] else ''}timer ({_fmt_secs(t['end'] - time.time())} left)."
+    return f"Resumed {len(hit)} timers."
 
 
 def cancel_timers(label: str = "") -> str:
@@ -960,6 +1043,8 @@ TOOL_FUNCTIONS = {
     "set_timer": set_timer,
     "list_timers": list_timers,
     "cancel_timers": cancel_timers,
+    "pause_timer": pause_timer,
+    "resume_timer": resume_timer,
     "play_media": play_media,
     "spotify_control": spotify_control,
     "read_screen": read_screen,
@@ -1108,6 +1193,22 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "pause_timer",
+            "description": "Pause a running countdown TIMER (not music) so it stops counting down until resumed. Use only when the user says 'pause the timer' or 'hold the timer'.",
+            "parameters": {"type": "object", "properties": {"label": {"type": "string", "description": "Optional timer name; leave empty to pause all running timers"}}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "resume_timer",
+            "description": "Resume a paused countdown timer. Use for 'resume the timer', 'continue the timer', 'start it again'.",
+            "parameters": {"type": "object", "properties": {"label": {"type": "string", "description": "Optional timer name; leave empty to resume all paused timers"}}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "cancel_timers",
             "description": "Cancel a timer by name, or all timers if no name is given.",
             "parameters": {"type": "object", "properties": {"label": {"type": "string", "description": "Optional timer name"}}, "required": []},
@@ -1214,7 +1315,7 @@ THINKING_LINES = ["Let me think that through, {t}.", "A moment while I work that
 
 # Tools whose result is the whole answer ("Opened notepad."), so we skip the second
 # model call that would just rephrase it. This roughly halves the wait for actions.
-DIRECT_TOOLS = {"find_file", "open_file", "calculate", "open_app", "close_app", "sleep_pc", "meow", "set_timer", "list_timers", "cancel_timers", "play_media", "spotify_control", "open_google_search", "open_link", "write_code"}
+DIRECT_TOOLS = {"find_file", "open_file", "calculate", "open_app", "close_app", "sleep_pc", "meow", "set_timer", "list_timers", "cancel_timers", "pause_timer", "resume_timer", "play_media", "spotify_control", "open_google_search", "open_link", "write_code"}
 
 # ---- personality for those instant replies (edit these lines to change how Mojo talks) ----
 # How Mojo addresses you. Override with e.g.  JARVIS_ADDRESS="sir,boss,chief"
@@ -1242,9 +1343,23 @@ _CLOSERS = (
     "nothing for now", "no thanks", "no thank you", "no that's fine", "no that is fine", "never mind", "nevermind",
     "i'm good", "im good", "i am good", "i'm fine", "all good", "we're done", "we are done", "i'm done", "im done",
     "good night", "goodnight", "that's fine", "thats fine", "stop listening", "go to sleep", "you can stop",
+    # thanks and praise in other words, and the ways of saying bye
+    "thanks a bunch", "thanks a ton", "thank you kindly", "thank you for watching", "thanks for watching",
+    "thx", "ty", "much appreciated", "i appreciate it", "appreciate it", "appreciated",
+    "that's helpful", "thats helpful", "that was helpful", "that helps", "that works", "that's perfect", "thats perfect",
+    "that's great", "thats great", "that's good", "thats good", "works for me", "got it", "understood", "noted",
+    "perfect", "great", "awesome", "brilliant", "excellent", "wonderful", "fantastic", "amazing", "lovely", "cool", "nice one",
+    "bye", "bye bye", "see you", "see you later", "see ya", "take care", "talk to you later", "catch you later",
 )
+_CLOSERS = tuple(sorted(set(_CLOSERS), key=len, reverse=True))   # longest first, so "thank you very much" goes before "thank you"
 _CLOSER_FILLER = {"mojo", "sir", "boss", "please", "for", "now", "today", "mate", "buddy", "so", "much", "very",
-                  "and", "ok", "okay", "alright", "right", "well", "yes", "yeah", "no", "then", "thats", "that's"}
+                  "and", "ok", "okay", "alright", "right", "well", "yes", "yeah", "no", "then", "thats", "that's",
+                  # small words around a thank-you ("that was really helpful, thanks for your help")
+                  "that", "this", "it", "was", "is", "really", "truly", "just", "all", "the", "a", "an", "of", "your", "you",
+                  "help", "helpful", "useful", "good", "great", "perfect", "fine", "one", "job", "work", "works", "done",
+                  "again", "too", "man", "bro", "dear", "kindly", "lot", "bunch", "ton", "got", "i", "i'm", "im",
+                  "you've", "youve", "been", "have", "has", "being", "so", "everything", "anything", "all",
+                  "oh", "ah", "aw", "hmm", "um", "uh"}
 
 
 def is_closing(text: str) -> bool:
@@ -1259,9 +1374,57 @@ def is_closing(text: str) -> bool:
     left = [w for w in t.split() if w not in _CLOSER_FILLER]
     return found and not left
 
+
+# Thank-yous that END a message count as a sign-off even after a request ("open Chrome, thanks") or with one
+# stray word the speech model tacked on ("thank you so much mojo goleman"): he answers, then stops listening.
+_ENDERS = (
+    "thank you", "thanks", "thank u", "thx", "cheers", "much appreciated", "bye", "goodbye", "bye bye", "see you",
+    "see ya", "take care", "talk to you later", "catch you later", "that's all", "thats all", "that is all",
+    "that will be all", "that'll be all", "that's enough", "thats enough", "that is enough", "enough for now",
+    "that's it", "thats it", "nothing else", "nothing more", "not right now", "not at the moment", "not now",
+    "no thanks", "i'm good", "im good", "good night", "goodnight",
+)
+_ENDERS = tuple(sorted(set(_ENDERS), key=len, reverse=True))
+# Bare acknowledgements ("okay", "I see", "hmm"). Only counted as a sign-off when he spoke them inside the
+# follow-up window and Mojo had not just asked him something (otherwise "yes" is an answer).
+_ACKS = ("okay", "ok", "alright", "all right", "sure", "fine", "yeah", "yes", "yep", "yup", "hmm", "mhm", "mm",
+         "i see", "makes sense", "sounds good", "sounds great", "good", "nice", "cool", "right", "no")
+_ACKS = tuple(sorted(set(_ACKS), key=len, reverse=True))
+_ACK_FILLER = {"mojo", "sir", "boss", "please", "then", "so", "very", "well", "oh", "ah", "um", "uh", "really"}
+
+
+def _words(text: str) -> list:
+    return re.sub(r"[^a-z' ]+", " ", text.lower().replace("\u2019", "'")).split()
+
+
+def ends_with_signoff(text: str) -> bool:
+    s = " " + " ".join(_words(text)) + " "
+    end = -1
+    for phrase in _ENDERS:
+        i = s.rfind(f" {phrase} ")
+        if i >= 0:
+            end = max(end, i + len(phrase) + 1)
+    if end < 0:
+        return False
+    return len([w for w in s[end:].split() if w not in _CLOSER_FILLER]) <= 1
+
+
+def is_ack(text: str) -> bool:
+    if text.strip().endswith("?"):
+        return False
+    t = " " + " ".join(_words(text)) + " "
+    found = False
+    for phrase in _ACKS:
+        if f" {phrase} " in t:
+            t = t.replace(f" {phrase} ", " ")
+            found = True
+    return found and not [w for w in t.split() if w not in _ACK_FILLER]
+
 WAKE_ACKS = ["Yes, {t}?", "At your service, {t}.", "I'm listening, {t}.", "How may I help, {t}?"]
 SLEEPING = ["Sweet dreams, {t}. Putting the system to sleep.", "Nap time, {t}. Goodnight.",
             "Very good, {t}. Going to sleep now.", "Sleep well, {t}. I'll be here when you wake me."]
+TIMER_PAUSED = ["Paused, {t}. {left}", "Held, {t}. {left}", "Timer paused, {t}. {left}"]
+TIMER_RESUMED = ["Resuming, {t}. {left}", "Back under way, {t}. {left}", "Resumed, {t}. {left}"]
 TIMER_SET = ["{what}, {t}.", "Done, {t}. {what}.", "{what}. I'll let you know when it's up, {t}."]
 PLAYING = ["Playing now, {t}.", "Right away. Enjoy yourself, {t}.", "Coming right up, {t}.", "Playing now. Enjoy."]
 MEOWED = ["Meow, {t}.", "Called, {t}. Let's see if the cat comes.", "Done, {t}. The cat has been summoned.", "Meow delivered, {t}."]
@@ -1274,6 +1437,9 @@ FILE_NONE = ["I couldn't find anything like that, {t}. Try another word from the
              "No luck, {t}. Nothing in your folders matches. A different word from the name might help."]
 DECLINED = ["Very well, {t}. I'll leave it.", "Understood, {t}. Nothing done.", "As you wish, {t}. I'll stand by."]
 GOODBYES = ["Very good, {t}. Standing down.", "Goodbye, {t}.", "Until next time, {t}."]
+SIGNOFF_THANKS = ["You are most welcome, {t}.", "My pleasure, {t}.", "Any time, {t}.", "Happy to help, {t}."]
+SIGNOFF_BYE = ["Goodbye, {t}.", "Until next time, {t}.", "Take care, {t}."]
+SIGNOFF_OTHER = ["Very good, {t}.", "Understood, {t}. I'll be here.", "Of course, {t}. Standing by."]
 _last_line = [""]
 
 
@@ -1309,6 +1475,10 @@ def persona_reply(name: str, args: dict, result: str) -> str:
             what = f"{m.group(1)} for {m.group(2)}, starting now" if m.group(2) else f"{m.group(1)}, starting now"
             return _pick(TIMER_SET, what=what)
         return _pick(TIMER_SET, what=result.rstrip("."))
+    elif name in ("pause_timer", "resume_timer") and result.startswith(("Paused", "Resumed")):
+        m = re.search(r"\((.+) left\)", result)
+        left = f"{m.group(1)} left." if m else ""
+        return _pick(TIMER_PAUSED if result.startswith("Paused") else TIMER_RESUMED, left=left).strip()
     elif name == "play_media" and result.startswith(("Playing ", "Searching Spotify", "Showing YouTube")):
         return _pick(PLAYING)  # short and sweet: the details stay in the log, not out loud
     elif name == "spotify_control" and result in ("Paused.", "Resuming.", "Skipping.", "Going back."):
@@ -1596,6 +1766,7 @@ def main():
     guard = GameGuard() if (hands_free and GAME_MODE) else None
     GUARD = guard
     from_followup = False   # the request being handled came from a follow-up
+    last_asked = False      # Mojo's last reply ended with a question
     print(f"{NAME} ready (model: {MODEL}). Type 'exit' to quit, '/apps' to list what I can open.")
     print(describe_catalog())
     shown_games = [CATALOG[k]["name"] if k in CATALOG else f"{k} (not found in /apps!)"
@@ -1650,6 +1821,31 @@ def main():
             break
         if not user:
             continue
+        _ACTIVITY[0] = time.time()
+        low = user.lower()
+        # A plain sign-off ("thank you", "that's all", a bare "okay" after an answer) gets a short reply with no
+        # model call, no question back, and no further listening. (Sleep and stop requests still go to the model.)
+        if (is_closing(user) and not re.search(r"\b(sleep|listening|stop|night)\b", low)) \
+                or (from_followup and not last_asked and is_ack(user)):
+            if re.search(r"\b(bye|goodbye|see you|see ya|take care|talk to you|catch you)\b", low):
+                pool = SIGNOFF_BYE
+            elif re.search(r"\b(thank|thanks|thx|ty|cheers|appreciate)", low):
+                pool = SIGNOFF_THANKS
+            else:
+                pool = SIGNOFF_OTHER
+            line = _pick(pool)
+            print(f"{NAME.lower()}>", line)
+            if speaker:
+                speaker.mark_turn()
+                speaker.say(line)
+                speaker.flush()
+                try:
+                    speaker.wait()
+                except KeyboardInterrupt:
+                    speaker.stop()
+            face_state("idle")
+            followup, chain, last_asked = False, 0, False
+            continue
         if user.lower() == "/apps":
             print(describe_catalog(full=True))
             continue
@@ -1694,7 +1890,9 @@ def main():
             asked = messages[-1].get("content", "").rstrip().endswith("?")  # did Mojo just ask you something?
             chain = chain + 1 if from_followup else 0
             followup = (hands_free and voice.FOLLOWUP_SECONDS > 0 and chain < FOLLOWUP_CHAIN  # so a TV can't keep him going forever
-                        and (asked or voice.FOLLOWUP_ALWAYS) and not is_closing(user))  # a sign-off ends the chat
+                        and (asked or voice.FOLLOWUP_ALWAYS)
+                        and not is_closing(user) and not ends_with_signoff(user))  # a sign-off ends the chat
+            last_asked = asked
         except requests.exceptions.ConnectionError:
             print("Can't reach Ollama. Is it running? (ollama serve)")
             messages.pop()

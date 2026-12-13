@@ -17,10 +17,10 @@ Say **"Mojo"** and ask for something.
 | **Files** | "Find my CN report", "open the latest invoice pdf", "show my resume in its folder" |
 | **Web** | Searches the web and answers from live results, opens links and Google searches |
 | **Media** | Plays YouTube, or real Spotify playback with Premium; pause, skip, go back |
-| **Everyday** | Timers shown as a glowing nixie-tube clock in the corner and announced out loud, exact maths ("what is 1280 times 720"), puts the PC to sleep, calls the cat |
+| **Everyday** | Timers on a glowing HUD clock in the corner (pause, resume, a soft chime when done), exact maths ("what is 1280 times 720"), puts the PC to sleep, calls the cat |
 | **Screen** | "Summarise this page": reads your screen with the model's vision or OCR, only when asked |
 | **Code** | Writes code into real files (`.py`, `.cpp`, ...) and opens them in your editor |
-| **Look** | A transparent hologram ball (four shapes, your colours) that appears only when you call his name |
+| **Look** | A transparent hologram (ball, crystal, gem and more, in your colours) that appears only when you call his name |
 | **Always on** | System tray launcher that can start with Windows and loads the model onto the GPU at boot |
 
 ## Quick start
@@ -79,9 +79,10 @@ Windows**, and change the ball's shape and colours or the follow-up listening ti
 *"Mojo, open Spotify."* · *"launch Valorant"* · *"close Chrome"* · *"find my resume"* · *"play something by Coldplay"* ·
 *"set a ten minute timer for tea"* · *"what is fifteen percent of 240?"* · *"what's the latest on the F1 season?"* ·
 *"write a python script that renames files and save it as rename.py"* · *"what's on my screen?"* ·
-*"take a nap"* · *"thank you"* (he answers and stops listening)
+*"pause the tea timer"* · *"take a nap"* · *"thank you"* or *"that's all"* (he answers briefly and stops listening)
 
-Anything risky (closing an app, sleeping the PC) asks for a spoken yes or no first.
+Closing an app or sleeping the PC happens straight away, with no yes-or-no question. Apps are closed politely, so
+they can still ask you to save.
 
 ## Make it yours
 
@@ -100,7 +101,7 @@ to keep it, then restart Mojo from the tray. `MOJO_ARGS` sets what the tray star
 | Listening | `JARVIS_FOLLOWUP` (seconds he keeps listening after an answer), `JARVIS_STT_MODEL` (`small.en` default, `small` for more accuracy) |
 | Games (Fortnite is built in) | `JARVIS_GAME_APPS="valorant=VALORANT-Win64-Shipping.exe"`, `JARVIS_NOT_GAMES`, `JARVIS_GAMES=0` to turn game mode off |
 | File search | `JARVIS_FIND_ROOTS="D:\Projects;E:\Notes"` adds folders (Documents, Downloads, Desktop, Pictures, Videos and Music are searched already) |
-| Timer panel | `JARVIS_TIMER_POS` (`top-right` default), `JARVIS_TIMER_SCALE` (1.0), `JARVIS_TIMER_COLOR` (`nixie` orange or `ball`), `JARVIS_TIMER_UI=0` to turn it off |
+| Timer panel | `JARVIS_TIMER_STYLE` (`hud` default, or `nixie`), `JARVIS_TIMER_COLOR` (`ball` default, a name like `arc` or `crimson`, or a hex code), `JARVIS_TIMER_POS` (`bottom-right` default), `JARVIS_TIMER_SCALE` (1.0), `JARVIS_TIMER_UI=0` to turn it off |
 | Ball | `JARVIS_BALL_SIZE`, `JARVIS_BALL_POS` (`bottom-right`, `top-left`, ...), `JARVIS_BALL_LINGER`, `JARVIS_BALL_QUALITY`; shape and colours from the tray |
 | Search region and code folder | `JARVIS_REGION="in-en"`, `JARVIS_CODE_DIR` (default `Documents\Mojo`) |
 
@@ -145,7 +146,7 @@ Your sign-in is saved in `.spotify_token.json` (git-ignored; never share it).
 | `mojo_tray.py` | System tray launcher and start-with-Windows |
 | `gamemode.py` | Detects running and full-screen games |
 | `filefinder.py` | Finds and opens files by name |
-| `timerpanel.py` | The nixie-tube timer panel |
+| `timerpanel.py` | The timer panel in the corner (HUD or nixie style) |
 | `catcall.py` | Cat sounds |
 | `spotify.py` | Optional Spotify playback |
 | `docs/` | Screenshots and the intro video |
