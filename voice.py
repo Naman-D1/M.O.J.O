@@ -25,6 +25,8 @@ Settings (environment variables, all optional):
     JARVIS_VOICE        Kokoro voice, default bm_daniel  (e.g. bm_george, bf_emma, af_heart)
     JARVIS_VOICE_LANG   en-gb (default) or en-us (use en-us with American voices like af_heart)
     JARVIS_VOICE_SPEED  0.92 (default; 1.0 is normal speed)
+    JARVIS_RVC          optional voice conversion, e.g. MyVoice: Kokoro speaks and an RVC voice model turns it
+                        into another voice (see rvc_voice.py for the files and settings it needs)
 """
 
 import collections
@@ -43,9 +45,11 @@ STT_DEVICE = os.environ.get("JARVIS_STT_DEVICE", "cpu")
 STT_COMPUTE = os.environ.get("JARVIS_STT_COMPUTE", "int8" if STT_DEVICE == "cpu" else "float16")
 STT_LANG = os.environ.get("JARVIS_STT_LANG", "en")
 TTS_BACKEND = os.environ.get("JARVIS_TTS", "auto")
-VOICE = os.environ.get("JARVIS_VOICE", "bm_daniel")
-VOICE_LANG = os.environ.get("JARVIS_VOICE_LANG", "en-gb")
-VOICE_SPEED = float(os.environ.get("JARVIS_VOICE_SPEED", "0.92"))
+RVC_ON = os.environ.get("JARVIS_RVC", "").strip().lower() not in ("", "0", "off", "none")
+# With a converted voice the base Kokoro voice matters: a slightly slow American female voice works best.
+VOICE = os.environ.get("JARVIS_VOICE", "af_heart" if RVC_ON else "bm_daniel")
+VOICE_LANG = os.environ.get("JARVIS_VOICE_LANG", "en-us" if RVC_ON else "en-gb")
+VOICE_SPEED = float(os.environ.get("JARVIS_VOICE_SPEED", "0.88" if RVC_ON else "0.92"))
 HINDI_VOICE = os.environ.get("JARVIS_HINDI_VOICE", "hm_omega")  # Kokoro's Hindi voices: hm_omega, hm_psi (male), hf_alpha, hf_beta (female)
 DEVANAGARI = re.compile(r"[\u0900-\u097F]")  # Hindi is spoken with a Hindi voice, never the English one
 SAPI_VOICE = os.environ.get("JARVIS_SAPI_VOICE", "")        # part of a Windows voice name, e.g. "Zira"
@@ -199,7 +203,8 @@ def transcribe(audio, quiet=False) -> str:
         return ""
     t0 = time.time()
     segments, _ = stt_model().transcribe(
-        audio, language=None if STT_LANG.lower() in ("", "auto") else STT_LANG, vad_filter=True, vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 500, "speech_pad_ms": 300}, beam_size=1, condition_on_previous_text=False
+        audio, language=None if STT_LANG.lower() in ("", "auto") else STT_LANG, vad_filter=True, vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 500, "speech_pad_ms": 300}, beam_size=1, condition_on_previous_text=False,
+        initial_prompt=WAKE_HINT or None,
     )
     text = " ".join(s.text.strip() for s in segments).strip()
     LAST_STT_SECONDS = time.time() - t0
@@ -228,6 +233,10 @@ FOLLOWUP_SECONDS = float(os.environ.get("JARVIS_FOLLOWUP", "0"))
 FOLLOWUP_ALWAYS = bool(os.environ.get("JARVIS_FOLLOWUP_ALWAYS"))
 WAKE_MATCH = float(os.environ.get("JARVIS_WAKE_MATCH", "0.8"))  # 1.0 = exact name only
 SHOW_HEARD = bool(os.environ.get("JARVIS_SHOW_HEARD"))          # print what it heard but ignored
+# Optional spelling hint for the speech model (e.g. JARVIS_WAKE_HINT="Bella."). Off by default: the model tends to
+# copy the hint onto ordinary speech, which wakes the assistant by mistake. A list of likely mishearings in
+# JARVIS_WAKE works better.
+WAKE_HINT = os.environ.get("JARVIS_WAKE_HINT", "").strip()
 _FILLERS = {"hey", "hi", "okay", "ok", "yo", "hello"}
 
 
@@ -308,8 +317,33 @@ class _Kokoro:
         voices = os.path.join(VOICE_DIR, "voices-v1.0.bin")
         if not model or not os.path.exists(voices):
             raise FileNotFoundError(f"Kokoro files not found in {VOICE_DIR}")
-        self.kokoro = Kokoro(model, voices)
+        self.kokoro = self._load(Kokoro, model, voices)
         self.name = f"Kokoro ({VOICE})"
+        self.rvc = None
+        if RVC_ON:
+            try:
+                import rvc_voice
+                self.rvc = rvc_voice.from_env(VOICE_DIR)
+                self.name += f" as {self.rvc.name} ({self.rvc.device}{', with index' if self.rvc.index is not None else ''})"
+            except Exception as e:
+                print(f"  [voice] voice conversion off ({type(e).__name__}: {e}); using plain Kokoro")
+
+    @staticmethod
+    def _load(Kokoro, model, voices):
+        """Kokoro on the CPU. With the GPU (DirectML) build of onnxruntime installed, Kokoro would otherwise try the
+        GPU and fail on one of its layers, leaving Mojo silent. JARVIS_TTS_GPU=1 lets it use the GPU anyway."""
+        try:
+            import onnxruntime as ort
+            if os.environ.get("JARVIS_TTS_GPU") == "1":
+                providers = [p for p in ("CUDAExecutionProvider", "DmlExecutionProvider") if p in ort.get_available_providers()]
+            else:
+                providers = []
+            opts = ort.SessionOptions()
+            opts.log_severity_level = 3
+            session = ort.InferenceSession(model, opts, providers=providers + ["CPUExecutionProvider"])
+            return Kokoro.from_session(session, voices)
+        except AttributeError:   # an older kokoro-onnx without from_session
+            return Kokoro(model, voices)
 
     def setup_play(self):
         pass
@@ -317,7 +351,16 @@ class _Kokoro:
     def prepare(self, text):
         if DEVANAGARI.search(text):
             return self.kokoro.create(text, voice=HINDI_VOICE, speed=VOICE_SPEED, lang="hi")
-        return self.kokoro.create(text, voice=VOICE, speed=VOICE_SPEED, lang=VOICE_LANG)
+        item = self.kokoro.create(text, voice=VOICE, speed=VOICE_SPEED, lang=VOICE_LANG)
+        if self.rvc is not None:
+            try:
+                item = self.rvc.convert(*item)
+                if self.rvc.last_ms > 2500:
+                    print(f"  [voice] conversion took {self.rvc.last_ms / 1000:.1f} s for one sentence")
+            except Exception as e:  # never go silent: fall back to the plain voice for good
+                print(f"  [voice] voice conversion failed ({type(e).__name__}: {e}); back to plain Kokoro")
+                self.rvc = None
+        return item
 
     def envelope(self, item):
         """How loud the speech is over time, so the face's mouth can follow it."""

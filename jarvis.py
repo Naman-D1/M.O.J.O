@@ -33,6 +33,8 @@ import webbrowser
 
 import requests
 
+import personality
+PERSONA = personality.apply()   # the personality picked in the tray (Mojo, Bella, ...): name, wake word, voice, lines
 NAME = os.environ.get("JARVIS_NAME", "Mojo")   # the assistant's name; also the default wake word
 os.environ.setdefault("JARVIS_WAKE", NAME.lower())
 OLLAMA_URL = "http://localhost:11434/api/chat"
@@ -57,10 +59,11 @@ SYSTEM_PROMPT = (
     "If asked how much memory you use, say roughly eight gigabytes of the graphics card's memory, and that you "
     "cannot see the exact figure. "
     # ---- personality
+    + PERSONA.get("prompt",
     "Personality: a calm, polished AI butler in the spirit of the assistants in the Iron Man films. "
     "Address the user as 'sir' or 'boss' (vary it, and not in every sentence). Stay composed and warm, with a "
     "dry, snappy remark now and then (about one reply in four), never at the cost of accuracy and never when "
-    "the user seems stressed. In code and error explanations stay precise and leave the jokes out. "
+    "the user seems stressed. In code and error explanations stay precise and leave the jokes out. ") +
     # ---- how you speak
     "Everything you write is spoken aloud, so use short, natural sentences. No emoji, markdown, lists or "
     "parentheses. Say numbers, times and units the way a person would say them. Never read out a web address or "
@@ -70,12 +73,13 @@ SYSTEM_PROMPT = (
     "When asked to introduce yourself, for example to the user's guests, speak to them directly in three short "
     "sentences: who you are and what you do; that you run privately on this PC; and a few things you can do "
     "(search the web, open apps and games, find files, set timers, play music, write code into files, read the screen). "
-    "Sound warm and a little dry, and never turn it into a list. "
+    + PERSONA.get("intro_tone", "Sound warm and a little dry, and never turn it into a list. ") +
     "Your default language is English. Use Hindi only when asked: for one reply if the user asks you to say "
     "something in Hindi, or until they ask for English again if they ask you to keep talking in Hindi. "
     "Hindi replies must be written in Devanagari script, never romanised, because your voice can only pronounce "
-    "Devanagari. You are the same Mojo in either language: calm, polished, a little dry, calling the user "
-    "sir or boss (\u0938\u0930 or \u092c\u0949\u0938 in Hindi). "
+    "Devanagari. "
+    + PERSONA.get("hindi_tone", "You are the same Mojo in either language: calm, polished, a little dry, calling the "
+                  "user sir or boss (\u0938\u0930 or \u092c\u0949\u0938 in Hindi). ") +
     # ---- when to use a tool
     "Call a tool whenever the user asks for one of these things. "
     "open_app / close_app: 'open Spotify', 'launch Valorant', 'close Chrome'; pass the app or game name exactly as "
@@ -95,6 +99,7 @@ SYSTEM_PROMPT = (
     "choose, call open_file with that file's name. "
     "sleep_pc: 'take a nap', 'put the computer to sleep'. "
     "meow: 'meow at the cat', 'call the cat', 'make a cat noise'. "
+    "set_volume: 'turn the volume down', 'louder', 'volume to 30', 'mute'; up and down move by ten unless the user says how much. "
     "calculate: ANY arithmetic, percentage or maths with numbers ('what is 1280 times 720', 'multiply that by 24', "
     "'fifteen percent of 240'). Never work out sums yourself, and use the number from the earlier answer when the "
     "user says 'that'. If asked to double-check a result, call calculate again. "
@@ -644,6 +649,76 @@ def meow(times: int = 1, sound: str = "meow") -> str:
         face_state("thinking")
 
 
+# ---------- volume ----------
+def _endpoint_volume():
+    """Windows' master volume control (needs: pip install pycaw), or None."""
+    try:
+        import comtypes
+        comtypes.CoInitialize()   # harmless if this thread already did it
+        from pycaw.pycaw import AudioUtilities
+        dev = AudioUtilities.GetSpeakers()
+        ev = getattr(dev, "EndpointVolume", None)   # newer pycaw
+        if ev is None:                              # older pycaw
+            from ctypes import POINTER, cast
+            from comtypes import CLSCTX_ALL
+            from pycaw.pycaw import IAudioEndpointVolume
+            ev = cast(dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None), POINTER(IAudioEndpointVolume))
+        return ev
+    except Exception:
+        return None
+
+
+def _volume_keys(key, presses):
+    """Fallback without pycaw: press the keyboard's volume keys (each press is about 2 percent)."""
+    import ctypes
+    for _ in range(max(1, presses)):
+        ctypes.windll.user32.keybd_event(key, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(key, 0, 2, 0)
+        time.sleep(0.01)
+
+
+def set_volume(action: str = "set", level=None, step=None) -> str:
+    """action: set (to level), up / down (by step, default 10), mute, unmute."""
+    if os.name != "nt":
+        return "Could not change the volume: this only works on Windows."
+    action = str(action or "set").strip().lower()
+    try:
+        step = max(1, min(100, int(step))) if step not in (None, "") else 10
+    except (TypeError, ValueError):
+        step = 10
+    try:
+        level = max(0, min(100, int(round(float(level))))) if level not in (None, "") else None
+    except (TypeError, ValueError):
+        level = None
+    if action == "set" and level is None:
+        return "Could not change the volume: no level was given."
+    ev = _endpoint_volume()
+    if ev is not None:
+        now = int(round(ev.GetMasterVolumeLevelScalar() * 100))
+        if action == "mute":
+            ev.SetMute(1, None)
+            return "Muted."
+        if action == "unmute":
+            ev.SetMute(0, None)
+            return f"Unmuted. Volume is at {now} percent."
+        target = level if action == "set" else now + (step if action == "up" else -step)
+        target = max(0, min(100, target))
+        ev.SetMasterVolumeLevelScalar(target / 100.0, None)
+        if target > 0:
+            ev.SetMute(0, None)
+        return f"Volume set to {target} percent."
+    VK_MUTE, VK_DOWN, VK_UP = 0xAD, 0xAE, 0xAF   # no pycaw: use the volume keys instead
+    if action in ("mute", "unmute"):
+        _volume_keys(VK_MUTE, 1)
+        return "Muted." if action == "mute" else "Unmuted."
+    if action == "set":   # go to zero, then up to the level
+        _volume_keys(VK_DOWN, 50)
+        _volume_keys(VK_UP, level // 2)
+        return f"Volume set to {level} percent."
+    _volume_keys(VK_UP if action == "up" else VK_DOWN, max(1, step // 2))
+    return f"Turned the volume {action}."
+
+
 # ---------- timers ----------
 TIMERS = {}  # id -> {"label", "end", "timer"}
 _timer_id = [0]
@@ -1040,6 +1115,7 @@ TOOL_FUNCTIONS = {
     "close_app": close_app,
     "sleep_pc": sleep_pc,
     "meow": meow,
+    "set_volume": set_volume,
     "set_timer": set_timer,
     "list_timers": list_timers,
     "cancel_timers": cancel_timers,
@@ -1172,6 +1248,19 @@ TOOL_SCHEMAS = [
             "description": "Play a cat sound through the speakers to get the user's cat's attention. Use when the user asks to "
                            "meow at the cat, call the cat, make a cat noise, or purr. Default is one meow.",
             "parameters": {"type": "object", "properties": {"times": {"type": "integer", "description": "How many times, 1 to 5 (default 1)"}, "sound": {"type": "string", "enum": ["meow", "purr", "call"], "description": "meow (default), purr, or call (a 'pspsps' style call)"}}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_volume",
+            "description": "Change the computer's speaker volume. Use for 'turn it down', 'lower the volume', 'louder', "
+                           "'set the volume to 30', 'mute', 'unmute'. 'A bit' means a step of 5, 'a lot' 20.",
+            "parameters": {"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["set", "up", "down", "mute", "unmute"]},
+                "level": {"type": "integer", "description": "Volume from 0 to 100, for action set"},
+                "step": {"type": "integer", "description": "How much to change it by for up or down (default 10)"}},
+                "required": ["action"]},
         },
     },
     {
@@ -1315,7 +1404,7 @@ THINKING_LINES = ["Let me think that through, {t}.", "A moment while I work that
 
 # Tools whose result is the whole answer ("Opened notepad."), so we skip the second
 # model call that would just rephrase it. This roughly halves the wait for actions.
-DIRECT_TOOLS = {"find_file", "open_file", "calculate", "open_app", "close_app", "sleep_pc", "meow", "set_timer", "list_timers", "cancel_timers", "pause_timer", "resume_timer", "play_media", "spotify_control", "open_google_search", "open_link", "write_code"}
+DIRECT_TOOLS = {"find_file", "open_file", "calculate", "open_app", "close_app", "sleep_pc", "meow", "set_volume", "set_timer", "list_timers", "cancel_timers", "pause_timer", "resume_timer", "play_media", "spotify_control", "open_google_search", "open_link", "write_code"}
 
 # ---- personality for those instant replies (edit these lines to change how Mojo talks) ----
 # How Mojo addresses you. Override with e.g.  JARVIS_ADDRESS="sir,boss,chief"
@@ -1352,7 +1441,7 @@ _CLOSERS = (
     "bye", "bye bye", "see you", "see you later", "see ya", "take care", "talk to you later", "catch you later",
 )
 _CLOSERS = tuple(sorted(set(_CLOSERS), key=len, reverse=True))   # longest first, so "thank you very much" goes before "thank you"
-_CLOSER_FILLER = {"mojo", "sir", "boss", "please", "for", "now", "today", "mate", "buddy", "so", "much", "very",
+_CLOSER_FILLER = {NAME.lower(), "mojo", "sir", "boss", "please", "for", "now", "today", "mate", "buddy", "nothing", "so", "much", "very",
                   "and", "ok", "okay", "alright", "right", "well", "yes", "yeah", "no", "then", "thats", "that's",
                   # small words around a thank-you ("that was really helpful, thanks for your help")
                   "that", "this", "it", "was", "is", "really", "truly", "just", "all", "the", "a", "an", "of", "your", "you",
@@ -1390,7 +1479,7 @@ _ENDERS = tuple(sorted(set(_ENDERS), key=len, reverse=True))
 _ACKS = ("okay", "ok", "alright", "all right", "sure", "fine", "yeah", "yes", "yep", "yup", "hmm", "mhm", "mm",
          "i see", "makes sense", "sounds good", "sounds great", "good", "nice", "cool", "right", "no")
 _ACKS = tuple(sorted(set(_ACKS), key=len, reverse=True))
-_ACK_FILLER = {"mojo", "sir", "boss", "please", "then", "so", "very", "well", "oh", "ah", "um", "uh", "really"}
+_ACK_FILLER = {NAME.lower(), "mojo", "sir", "boss", "buddy", "chief", "please", "then", "so", "very", "well", "oh", "ah", "um", "uh", "really"}
 
 
 def _words(text: str) -> list:
@@ -1440,6 +1529,16 @@ GOODBYES = ["Very good, {t}. Standing down.", "Goodbye, {t}.", "Until next time,
 SIGNOFF_THANKS = ["You are most welcome, {t}.", "My pleasure, {t}.", "Any time, {t}.", "Happy to help, {t}."]
 SIGNOFF_BYE = ["Goodbye, {t}.", "Until next time, {t}.", "Take care, {t}."]
 SIGNOFF_OTHER = ["Very good, {t}.", "Understood, {t}. I'll be here.", "Of course, {t}. Standing by."]
+QUICK_DONE = ["Done, {t}.", "Right away, {t}.", "Very good, {t}."]
+VOLUME_SET = ["Volume at {v} percent, {t}.", "Done, {t}. {v} percent.", "Volume set to {v}, {t}."]
+VOLUME_STEP = ["Done, {t}.", "Adjusted, {t}.", "There you are, {t}."]
+MUTED = ["Muted, {t}.", "Sound off, {t}.", "All quiet, {t}."]
+UNMUTED = ["Sound is back, {t}.", "Unmuted, {t}."]
+FAILED = ["My apologies, {t}. {err}."]
+# the active personality's own lines replace Mojo's (personality.py)
+for _k, _v in PERSONA.get("lines", {}).items():
+    if _k in globals() and isinstance(_v, list) and _v:
+        globals()[_k] = _v
 _last_line = [""]
 
 
@@ -1482,9 +1581,16 @@ def persona_reply(name: str, args: dict, result: str) -> str:
     elif name == "play_media" and result.startswith(("Playing ", "Searching Spotify", "Showing YouTube")):
         return _pick(PLAYING)  # short and sweet: the details stay in the log, not out loud
     elif name == "spotify_control" and result in ("Paused.", "Resuming.", "Skipping.", "Going back."):
-        return _pick(["Done, {t}.", "Right away, {t}.", "Very good, {t}."])
+        return _pick(QUICK_DONE)
     elif name == "calculate" and result.startswith("Result: "):
         return _pick(CALCULATED, r=result[len("Result: "):])
+    elif name == "set_volume" and result.startswith(("Volume set to", "Muted", "Unmuted", "Turned the volume")):
+        m = re.match(r"Volume set to (\d+)", result)
+        if m:
+            return _pick(VOLUME_SET, v=m.group(1))
+        if result.startswith("Muted"):
+            return _pick(MUTED)
+        return _pick(UNMUTED if result.startswith("Unmuted") else VOLUME_STEP)
     elif name == "meow" and result.startswith("Played "):
         return _pick(MEOWED)
     elif name in ("find_file", "open_file") and filefinder.LAST["kind"] in ("opened", "shown", "found", "none"):
@@ -1496,7 +1602,7 @@ def persona_reply(name: str, args: dict, result: str) -> str:
     elif result.startswith("User declined"):
         return _pick(DECLINED)
     elif result.startswith(("Failed", "Could not", "No running", "I couldn't work")):
-        return f"My apologies, {random.choice(ADDRESS)}. {result.rstrip('.')}."
+        return _pick(FAILED, err=result.rstrip("."))
     else:  # questions like "Did you mean...?" keep their wording
         return result
     if random.random() < 0.2:  # an occasional snappy remark

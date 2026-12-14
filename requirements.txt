@@ -10,3 +10,5 @@ requests
 PySide6-Essentials
 rapidocr-onnxruntime
 pillow
+pycaw; sys_platform == "win32"
+# optional, for custom RVC voices (see README): pyworld scipy faiss-cpu

@@ -16,7 +16,7 @@ Settings (environment variables, all optional):
     JARVIS_BALL_LINGER    seconds it stays after Mojo finishes, default 2.5
     JARVIS_BALL_QUALITY   low, medium (default) or high: how big the generated shapes are drawn and how many light streaks
     JARVIS_BALL_SHARP     0 to 1, how crisp the generated shapes are (see SHARPNESS in the colour panel)
-    JARVIS_BALL_SHAPE     ball, hologram, crystal, dodecahedron or gem (see SHAPE in the colour panel)
+    JARVIS_BALL_SHAPE     ball, hologram, crystal, dodecahedron, gem or constellation (see SHAPE in the colour panel)
     JARVIS_BALL_COLOR     one colour for every state (a PALETTE name or #rrggbb); overrides STATE_COLOR below
 
 Colours and shape: right-click Mojo's tray icon > Colour / Shape (changes show at once), or edit the COLOUR PANEL just
@@ -61,10 +61,12 @@ STATE_COLOR = {
 #    "hologram" = the generated ball of light streaks
 #    "crystal"  = a six-sided crystal with hexagonal rings; only its inner crystal swells when he speaks
 #    "dodecahedron" = twelve five-sided faces with soft edges and hexagonal rings; behaves like the crystal
+#    "constellation" = a network globe with twinkling nodes and side discs that act like ears (Bella's look):
+#                 hops, head tilts, little tricks when idle, sparkles
 #    "gem"      = a tall five-sided bipyramid in crisp lines, a smaller one turning inside, a neural network
 #                 around its core, a scan plane and HUD rings; voice bars rise around it while he speaks
 SHAPE = "ball"
-SHAPES = ("ball", "hologram", "crystal", "dodecahedron", "gem")
+SHAPES = ("ball", "hologram", "crystal", "dodecahedron", "gem", "constellation")
 
 # 4. SHARPNESS of the generated shapes (hologram, crystal, dodecahedron; the video ball is left as it is).
 #    0 = the old soft, glowing look, 1 = crisp thin lines with almost no haze. They are also drawn at the full
@@ -819,6 +821,280 @@ class GemRenderer(Renderer):
                           tint, tint_amt, haze=0.06)
 
 
+# ---------------------------------------------------------------- the constellation (Bella's look)
+_TAU = 2 * math.pi
+
+
+def _circ(r, n):
+    th = np.arange(n) / n * _TAU
+    return np.stack([np.cos(th) * r, np.sin(th) * r, np.zeros(n)], 1).astype(np.float32)
+
+
+class _PlayBase(Renderer):
+    """Small helpers for the playful shapes: collect points, the swirling core, wake ripples."""
+
+    def __init__(self, size=288, quality=1.0, seed=5):
+        super().__init__(size, quality, seed)
+        self.rng = np.random.default_rng(seed)
+        self.pu = max(90, int(size * 0.62))
+        self.rc, self.last_t = 0.0, 0.0
+
+    def clock(self, t, mix, level):
+        dt, self.last_t = min(0.2, max(0.0, t - self.last_t)), t
+        self.rc += dt * (1 + 1.8 * mix + 2.5 * level)
+        return dt
+
+    def add(self, P, w, h, out):
+        P = np.asarray(P, np.float32)
+        out[0].append(P)
+        out[1].append(np.broadcast_to(np.asarray(w, np.float32), (len(P),)).copy())
+        out[2].append(np.full(len(P), h, np.float32))
+
+    def core(self, t, view, level, out, scale=0.6, off=(0, 0, 0)):
+        bloom = 1 + 0.9 * level
+        a = t * 2.2 / (0.25 + self.core_r) + self.phase[: len(self.core_r)]
+        cc = self.core_dir * self.core_r[:, None] * scale
+        c = np.stack([cc[:, 0] * np.cos(a) - cc[:, 2] * np.sin(a), cc[:, 1], cc[:, 0] * np.sin(a) + cc[:, 2] * np.cos(a)], 1)
+        out[0].append((c * bloom @ view.T + np.array(off, np.float32)).astype(np.float32))
+        out[1].append(np.full(len(c), 0.55 + 1.4 * level, np.float32))
+        out[2].append(self.core_hue)
+
+    def ripple(self, shock, r, out):
+        if shock > 0.01:
+            for pr, s in _ripple_steps(shock):
+                self.add(_circ(r + 0.05 + pr * 0.75, 360), 0.45 * s, 0.95, out)
+
+    def finish(self, out, scale, mix, fade, tint, tint_amt):
+        return self._draw(np.concatenate(out[0]), np.concatenate(out[1]), np.clip(np.concatenate(out[2]), 0, 1),
+                          scale, mix, fade, tint, tint_amt, haze=0.06)
+
+
+class ConstellationRenderer(_PlayBase):
+    """A network globe: thin rings, constellation links between twinkling nodes, ring discs on its sides that pulse
+    like speakers when she talks, quick bursts along the links while she thinks, and sparkles orbiting around it."""
+
+    R = 0.66
+    SIZE = 1.22     # drawn this much bigger than the other shapes
+    GAIN = 1.55     # and this much brighter
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        rng, R, pu = self.rng, self.R, self.pu
+        # nodes scattered on the surface, linked to their nearest neighbours
+        n = 150
+        v = rng.normal(0, 1, (n, 3))
+        v /= np.linalg.norm(v, axis=1, keepdims=True)
+        self.nodes = (v * R).astype(np.float32)
+        self.n_ph = rng.uniform(0, _TAU, n).astype(np.float32)
+        self.n_sz = rng.choice([2, 3, 5], n, p=[0.5, 0.35, 0.15])
+        self.n_hue = rng.uniform(0.75, 1.0, n).astype(np.float32)
+        d = np.linalg.norm(self.nodes[:, None] - self.nodes[None], axis=2)
+        links = set()
+        for i in range(n):
+            for j in np.argsort(d[i])[1:3]:
+                if d[i, j] < 0.42:
+                    links.add((min(i, j), max(i, j)))
+        self.links = np.array(sorted(links))
+        A, B = self.nodes[self.links[:, 0]], self.nodes[self.links[:, 1]]
+        lp = []
+        for a_, b_ in zip(A, B):   # links follow the curve of the globe
+            m = max(6, int(np.linalg.norm(b_ - a_) * pu * 0.8))
+            s = (np.arange(m) + 0.5) / m
+            p = a_ + (b_ - a_) * s[:, None]
+            lp.append(p / np.linalg.norm(p, axis=1, keepdims=True) * R)
+        self.link_pts = np.concatenate(lp).astype(np.float32)
+        self.link_w = np.float32(0.05 * 120.0 / pu / 0.8)
+        self.link_a, self.link_b = A, B
+        # thin rings: latitudes, meridians and two tilted orbit lines on the surface
+        rings = []
+        for lat in (-0.95, -0.55, -0.2, 0.2, 0.55, 0.95):
+            r, y = R * math.cos(lat), R * math.sin(lat)
+            c = _circ(r, max(60, int(_TAU * r * pu)))
+            rings.append(np.stack([c[:, 0], np.full(len(c), y), c[:, 1]], 1))
+        for lon in np.arange(5) * math.pi / 5:
+            c = _circ(R, int(_TAU * R * pu))
+            rings.append(np.stack([c[:, 0], c[:, 1], np.zeros(len(c))], 1) @ _rot_y(lon).T)
+        for tz in (0.5, -0.7):
+            c = _circ(R * 1.002, int(_TAU * R * pu))
+            rings.append(np.stack([c[:, 0], np.zeros(len(c)), c[:, 1]], 1) @ _rot_z(tz).T)
+        self.grid = np.concatenate(rings).astype(np.float32)
+        self.grid_w = np.float32(0.045 * 120.0 / pu)
+        # polar caps: small rings at the top and bottom
+        caps = []
+        for y in (0.93, -0.93):
+            for f in (0.30, 0.18):
+                c = _circ(R * f, 120)
+                caps.append(np.stack([c[:, 0], np.full(120, R * y), c[:, 1]], 1))
+        self.caps = np.concatenate(caps).astype(np.float32)
+        # sparkles orbiting on tilted paths
+        self.orbits = [(1.05, 0.35, 0.0, 1.0), (0.95, -0.5, 2.1, -1.3), (1.15, 1.1, 4.0, 0.8)]
+        self.bursts = []
+        self.next_burst = 0.0
+        self.bounce_v = self.bounce_y = 0.0
+        self.last_shock = 0.0
+        # personality: head tilt, ear (side disc) pose, idle tricks, sparkle bursts
+        self.tilt, self.tilt_target, self.next_tilt = 0.0, 0.0, 0.0
+        self.ear = 0.0            # -1 droopy .. 0 relaxed .. 1 perked
+        self.twirl = 0.0          # extra spin from a twirl trick
+        self.trick, self.trick_t, self.next_trick = None, 0.0, 4.0
+        self.idle_since = 0.0
+        self.pops = []            # (born, direction, speed)
+        self.prev_level = 0.0
+
+    def render(self, t, spin, scale=1.0, level=0.0, mix=0.0, fade=1.0, shock=0.0, tint=None, tint_amt=0.0):
+        dt = self.clock(t, mix, level)
+        rng, R = self.rng, self.R
+        out = ([], [], [])
+        idle = level < 0.03 and mix < 0.05 and shock < 0.05
+        if not idle:
+            self.idle_since = t
+            self.next_trick = t + self.rng.uniform(0.7, 1.6)   # a little trick soon after she finishes talking
+        if shock > 0.6 and self.last_shock <= 0.6:   # woken: a hop and a curious head tilt
+            self.bounce_v += 2.2
+            self.tilt_target = rng.choice([-0.22, 0.22])
+            self.next_tilt = t + 1.2
+        self.last_shock = shock
+        if level - self.prev_level > 0.25:            # a loud word: a little hop and a pop of sparkles
+            self.bounce_v += 0.9
+            for _ in range(5):
+                self.pops.append((t, rng.uniform(0, _TAU), rng.uniform(0.9, 1.6)))
+        self.prev_level = level
+        # head tilt: sways to the beat while talking, settles otherwise
+        if level > 0.05:
+            self.tilt_target = 0.12 * math.sin(t * 5.0)
+        elif t > self.next_tilt:
+            self.tilt_target = rng.uniform(-0.06, 0.06)
+            self.next_tilt = t + rng.uniform(2, 4)
+        # ears: perked when listening, relaxed when idle, droopy when she's bored for a while
+        ear_target = 1.0 if (shock > 0.05 or (mix < 0.05 and level < 0.03 and t - self.idle_since < 1.5)) else 0.0
+        if idle and t - self.idle_since > 20:
+            ear_target = -0.6
+        # idle tricks every so often
+        if idle and self.trick is None and t > self.next_trick:
+            self.trick, self.trick_t = rng.choice(["twirl", "hop", "droop", "peek"]), t
+        if not idle and self.trick is not None:
+            self.trick = None
+        tk = t - self.trick_t
+        if self.trick == "twirl":
+            self.twirl = _TAU * (0.5 - 0.5 * math.cos(math.pi * min(1.0, tk / 0.9)))
+            if tk > 0.9:
+                self.trick = None
+        elif self.trick == "hop":
+            if tk < dt * 1.5:
+                self.bounce_v += 2.4
+                for _ in range(10):
+                    self.pops.append((t, rng.uniform(0, _TAU), rng.uniform(1.0, 1.8)))
+            if tk > 0.8:
+                self.trick = None
+        elif self.trick == "droop":
+            ear_target = -1.0
+            if tk > 1.8:            # ...then snaps back awake
+                ear_target, self.trick = 1.0, None
+                self.bounce_v += 1.5
+        elif self.trick == "peek":
+            self.tilt_target = 0.28 * (1 if int(self.trick_t) % 2 else -1)
+            if tk > 1.5:
+                self.trick, self.tilt_target = None, 0.0
+        if self.trick is None and tk > 0.3 and t > self.next_trick:
+            self.next_trick = t + rng.uniform(4, 8)
+        if self.trick is None and self.twirl:
+            self.twirl = 0.0
+        self.tilt += (self.tilt_target - self.tilt) * min(1, dt * 6)
+        self.ear += (ear_target - self.ear) * min(1, dt * 5)
+        self.bounce_v += (-self.bounce_y * 70 - self.bounce_v * 8) * dt
+        self.bounce_y += self.bounce_v * dt
+        scale = scale * (1 + 0.06 * self.bounce_y + 0.04 * max(0.0, self.ear)) / (1 + 0.32 * level)
+        view = _rot_z(self.tilt) @ _rot_x(0.28 + 0.04 * math.sin(t * 0.8))
+        Rm = view @ _rot_y(spin * 0.6 + self.twirl)
+        sag = -0.05 * max(0.0, -self.ear)
+        lift = np.array([0, 0.04 * math.sin(t * 1.7) + 0.10 * self.bounce_y + sag, 0], np.float32)
+
+        # globe: rim, rings, caps
+        self.add(_circ(R, 460) + lift, 0.10, 0.85, out)
+        self.add(self.grid @ Rm.T + lift, self.grid_w * (1 + 0.5 * mix), 0.72, out)
+        self.add(self.caps @ Rm.T + lift, 0.06, 0.85, out)
+        # constellation links (faint) and twinkling nodes (flash with the voice)
+        self.add(self.link_pts @ Rm.T + lift, self.link_w * (1 + 0.8 * mix), 0.8, out)
+        tw = (0.5 + 0.5 * np.sin(t * (2.5 + 5 * level) + self.n_ph)) ** 3
+        flash = 1 + 2.5 * level * (np.sin(t * 13 + self.n_ph * 3) > 0.6)
+        np_ = self.nodes @ Rm.T + lift
+        front = 0.55 + 0.45 * (np_[:, 2] < 0)   # nodes on the far side a little dimmer
+        w = (0.20 + 0.75 * tw) * flash * front
+        self.add(np.repeat(np_, self.n_sz, 0), np.repeat(w / self.n_sz * 2, self.n_sz), 0, out)
+        out[2][-1] = np.repeat(self.n_hue, self.n_sz)
+        # bursts: pulses racing along random links (many while thinking)
+        if t > self.next_burst:
+            self.bursts.append((t, rng.integers(len(self.links))))
+            self.next_burst = t + rng.uniform(0.05, 0.5) / (1 + 6 * mix + 2 * level)
+        keep = []
+        for born, li in self.bursts:
+            f = (t - born) / 0.45
+            if f > 1:
+                continue
+            keep.append((born, li))
+            s = np.clip(f - np.arange(10) * 0.04, 0, 1)
+            p = self.link_a[li] + (self.link_b[li] - self.link_a[li]) * s[:, None]
+            p = p / np.linalg.norm(p, axis=1, keepdims=True) * R
+            self.add(p @ Rm.T + lift, 0.35 * (1 - np.arange(10) / 10), 0.98, out)
+        self.bursts = keep
+
+        # ring discs on the sides ("ears"): perk up and forward when listening, droop when bored, spin around her
+        # while thinking, wiggle and pulse like speakers while talking
+        orbit = (t * 2.2) if mix > 0.3 else 0.0
+        for side in (-1, 1):
+            up = 0.10 * self.ear                                  # perked ears sit higher, droopy ones lower
+            lean = 0.35 * self.ear * side                         # perked: turned a little toward you
+            wig = 0.18 * level * math.sin(t * 14 + side)          # wiggle while talking
+            Md = view @ _rot_y(math.pi / 2 + lean) @ _rot_x(wig) @ _rot_z(-0.5 * min(0.0, self.ear) * side)
+            ang = math.atan2(up, 1.0) * side + orbit
+            cx, cy = side * math.cos(ang) * (R + 0.04), math.sin(ang) * (R + 0.04) * side + (up if not orbit else 0)
+            for k, (r, base_w) in enumerate(((0.20, 0.16), (0.27, 0.10))):
+                pulse = 1 + 0.25 * level * (0.6 + 0.4 * math.sin(t * 11 + k))
+                c = _circ(r * pulse, 200) @ Md.T
+                c += (view @ np.array([cx * (1 + 0.04 * k), cy, 0.0])).astype(np.float32)
+                self.add(c + lift, base_w * (1 + 1.2 * level + 0.4 * max(0.0, self.ear)), 0.92, out)
+            if level > 0.05:   # sound rings leaving the speaker
+                ph = (t * 1.8) % 1.0
+                c = _circ(0.27 + 0.18 * ph, 200) @ Md.T
+                c += (view @ np.array([cx + side * 0.25 * ph, cy, 0.0])).astype(np.float32)
+                self.add(c + lift, 0.10 * level * (1 - ph), 0.9, out)
+
+        # sparkle pops flying out of the globe
+        keep = []
+        for born, ang, spd in self.pops:
+            age = t - born
+            if age > 0.7:
+                continue
+            keep.append((born, ang, spd))
+            d = R + spd * age * 0.6
+            life = 1 - age / 0.7
+            c = np.array([math.cos(ang) * d, math.sin(ang) * d, 0], np.float32)
+            sz = 0.03 * life + 0.01
+            star = np.concatenate([np.stack([np.linspace(-sz, sz, 10), np.zeros(10), np.zeros(10)], 1),
+                                   np.stack([np.zeros(10), np.linspace(-sz, sz, 10), np.zeros(10)], 1)])
+            self.add(star + c + lift, 0.30 * life, 1.0, out)
+        self.pops = keep
+
+        # sparkles orbiting with short trails
+        sp = 1 + 1.2 * mix + 0.6 * level
+        for r, tilt, ph, dirn in self.orbits:
+            M = view @ _rot_z(tilt) @ _rot_x(0.35)
+            a = t * 0.9 * sp * dirn + ph
+            ta = a - dirn * np.linspace(0.7, 0, 34)
+            tr = np.stack([np.cos(ta) * r, np.zeros(34), np.sin(ta) * r], 1) @ M.T
+            self.add(tr + lift, np.linspace(0, 1, 34) ** 2 * 0.18, 0.92, out)
+            head = tr[-1]
+            s = 0.035 * (1 + 0.4 * math.sin(t * 9 + ph))
+            star = np.concatenate([np.stack([np.linspace(-s, s, 12), np.zeros(12), np.zeros(12)], 1),
+                                   np.stack([np.zeros(12), np.linspace(-s, s, 12), np.zeros(12)], 1)])
+            self.add(star + head + lift, 0.30, 1.0, out)
+
+        self.core(t, view, level * 0.6, out, 0.35, off=lift)
+        self.ripple(shock, R, out)
+        out[1][:] = [w * self.GAIN for w in out[1]]
+        return self.finish(out, scale * self.SIZE, mix, fade, tint, tint_amt)
+
+
 # ---------------------------------------------------------------- the dodecahedron (twelve five-sided faces)
 def _polygon(th, r, n):
     """Points on a flat regular n-sided outline (z = 0) of corner radius r, at angles th."""
@@ -1212,6 +1488,8 @@ def run_overlay(demo=False):
             return DodecaRenderer(gen_px, density), gen_px
         if shape == "gem":
             return GemRenderer(gen_px, density), gen_px
+        if shape == "constellation":
+            return ConstellationRenderer(gen_px, density), gen_px
         if shape == "ball":
             try:
                 r = VideoRenderer(density)

@@ -17,10 +17,11 @@ Say **"Mojo"** and ask for something.
 | **Files** | "Find my CN report", "open the latest invoice pdf", "show my resume in its folder" |
 | **Web** | Searches the web and answers from live results, opens links and Google searches |
 | **Media** | Plays YouTube, or real Spotify playback with Premium; pause, skip, go back |
-| **Everyday** | Timers on a glowing HUD clock in the corner (pause, resume, a soft chime when done), exact maths ("what is 1280 times 720"), puts the PC to sleep, calls the cat |
+| **Personalities** | Switch from the tray: **Mojo**, the calm butler, or **Bella**, cheeky and bubbly, with her own voice, lines and look. Add your own |
+| **Everyday** | Timers on a glowing HUD clock in the corner (pause, resume, a soft chime when done), volume control ("turn it down", "volume to 30", "mute"), exact maths ("what is 1280 times 720"), puts the PC to sleep, calls the cat |
 | **Screen** | "Summarise this page": reads your screen with the model's vision or OCR, only when asked |
 | **Code** | Writes code into real files (`.py`, `.cpp`, ...) and opens them in your editor |
-| **Look** | A transparent hologram (ball, crystal, gem and more, in your colours) that appears only when you call his name |
+| **Look** | A transparent hologram (ball, crystal, gem, constellation and more, in your colours) that appears only when you call |
 | **Always on** | System tray launcher that can start with Windows and loads the model onto the GPU at boot |
 
 ## Quick start
@@ -79,10 +80,32 @@ Windows**, and change the ball's shape and colours or the follow-up listening ti
 *"Mojo, open Spotify."* · *"launch Valorant"* · *"close Chrome"* · *"find my resume"* · *"play something by Coldplay"* ·
 *"set a ten minute timer for tea"* · *"what is fifteen percent of 240?"* · *"what's the latest on the F1 season?"* ·
 *"write a python script that renames files and save it as rename.py"* · *"what's on my screen?"* ·
-*"pause the tea timer"* · *"take a nap"* · *"thank you"* or *"that's all"* (he answers briefly and stops listening)
+*"pause the tea timer"* · *"turn the volume down a bit"* · *"take a nap"* · *"thank you"* or *"that's all"* (he answers briefly and stops listening)
 
 Closing an app or sleeping the PC happens straight away, with no yes-or-no question. Apps are closed politely, so
 they can still ask you to save.
+
+## Personalities
+
+Right-click the tray icon, then **Personality**. Switching restarts the assistant as someone else:
+
+| | Mojo | Bella |
+|---|---|---|
+| Say | "Mojo, ..." | "Bella, ..." |
+| Voice | Calm British male (`bm_daniel`) | Bright American female (`af_bella`) |
+| Way of talking | Polished butler, "sir" and "boss" | Cheeky and bubbly: "Ta-da! Spotify is open!" |
+| Look | Your choice of shape and colours | A crimson constellation globe whose side discs act like ears: hops, head tilts, little tricks when idle |
+
+Each personality keeps its own shape and colours. Everything about them is in `personality.py`; to add one, copy
+the `bella` entry. Personalities you keep to yourself can go in `personalities_local.py` (not tracked by git; see
+the top of `personality.py`).
+
+**Custom voices (optional):** a personality can speak through an RVC v2 voice model exported to ONNX. Kokoro speaks
+and the model converts it. Put `<name>.onnx` (and its `.index`, if it has one) plus a ContentVec encoder
+(`contentvec_768l12.onnx`) in `voice_models`, run `pip install pyworld scipy faiss-cpu`, and set `JARVIS_RVC=<name>`
+in that personality's settings. The other `JARVIS_RVC_*` settings (pitch, expressiveness, index strength, smoothing)
+are described at the top of `rvc_voice.py`. It runs on the CPU, or on the GPU with `onnxruntime-directml` or
+`onnxruntime-gpu` installed instead of `onnxruntime`. Only use voice models you have the rights to.
 
 ## Make it yours
 
@@ -96,7 +119,7 @@ to keep it, then restart Mojo from the tray. `MOJO_ARGS` sets what the tray star
 | What he calls you | `JARVIS_ADDRESS="sir,sir,boss"` |
 | Model | `JARVIS_MODEL`, `JARVIS_CTX` (default 16384), `JARVIS_KEEP_ALIVE` (default -1 = stay on the GPU) |
 | Thinking | `JARVIS_THINK`: `auto` (default: only for hard questions), `0` never, `1` always |
-| Voice | `JARVIS_VOICE` (`bm_daniel`, `bf_emma`, `am_adam`, ...), `JARVIS_VOICE_SPEED` (default 0.92), `JARVIS_HINDI_VOICE` |
+| Voice | `JARVIS_VOICE` (`bm_daniel`, `bf_emma`, `am_adam`, ...), `JARVIS_VOICE_SPEED` (default 0.92), `JARVIS_HINDI_VOICE` (personalities set their own) |
 | Microphone | `JARVIS_MIC_SENSITIVITY` (default 1.6; raise it if he misses quiet speech), `JARVIS_MIC_GAIN`, `JARVIS_SILENCE` |
 | Listening | `JARVIS_FOLLOWUP` (seconds he keeps listening after an answer), `JARVIS_STT_MODEL` (`small.en` default, `small` for more accuracy) |
 | Games (Fortnite is built in) | `JARVIS_GAME_APPS="valorant=VALORANT-Win64-Shipping.exe"`, `JARVIS_NOT_GAMES`, `JARVIS_GAMES=0` to turn game mode off |
@@ -105,9 +128,9 @@ to keep it, then restart Mojo from the tray. `MOJO_ARGS` sets what the tray star
 | Ball | `JARVIS_BALL_SIZE`, `JARVIS_BALL_POS` (`bottom-right`, `top-left`, ...), `JARVIS_BALL_LINGER`, `JARVIS_BALL_QUALITY`; shape and colours from the tray |
 | Search region and code folder | `JARVIS_REGION="in-en"`, `JARVIS_CODE_DIR` (default `Documents\Mojo`) |
 
-**Personality and replies** live at the top of `jarvis.py`: `SYSTEM_PROMPT` is how he talks in free-form answers,
+**Mojo's personality and replies** live in `jarvis.py`: `SYSTEM_PROMPT` is how he talks in free-form answers,
 and the canned lines (`OPENED`, `CLOSED`, `WAKE_ACKS`, `GOODBYES`, ...) are his instant replies after actions.
-`{t}` stands for how he addresses you. **Apps** he can't find go in the `APPS` dictionary.
+`{t}` stands for how he addresses you. Other personalities override these in `personality.py`. **Apps** he can't find go in the `APPS` dictionary.
 
 **Cat calls:** *"Mojo, meow at the cat."* Drop your own recordings in a `sounds` folder (files starting with `meow`,
 `purr` or `call`); without any he makes a synthetic meow.
@@ -132,6 +155,8 @@ Your sign-in is saved in `.spotify_token.json` (git-ignored; never share it).
 | `No module named 'PySide6'` | You ran it outside the venv. Use `.\venv\Scripts\python.exe` |
 | First answer is slow | Keep Ollama running; the tray loads the model at startup. Check `JARVIS_KEEP_ALIVE` hasn't been changed |
 | He misses you or hears noise | Adjust `JARVIS_MIC_SENSITIVITY` up or down; pick a name that isn't an everyday word |
+| Silent after installing `onnxruntime-directml` | Update `voice.py`: Kokoro now always runs on the CPU (set `JARVIS_TTS_GPU=1` to try the GPU) |
+| Volume control is rough | `pip install pycaw` for exact levels; without it he presses the volume keys |
 | Windows shows the mic as always in use | That is the persistent mic stream; set `JARVIS_MIC_KEEP_OPEN=0` to reopen it for each request |
 | `unexpected keyword argument 'game_check'` | An old `voice.py`. Replace all the `.py` files together |
 | Ollama or model downloads crawl | It's the connection. Retry later, use a hotspot, or download with a multi-connection tool |
@@ -143,7 +168,9 @@ Your sign-in is saved in `.spotify_token.json` (git-ignored; never share it).
 | `jarvis.py` | The assistant: model, tools, personality, game mode |
 | `voice.py` | Microphone, wake word, speech recognition, speech |
 | `ball.py`, `face.py` | The hologram overlay and the state it follows |
-| `mojo_tray.py` | System tray launcher and start-with-Windows |
+| `mojo_tray.py` | System tray launcher, personality switch and start-with-Windows |
+| `personality.py` | The personalities: name, wake word, voice, look, lines |
+| `rvc_voice.py` | Optional custom voices (RVC models) |
 | `gamemode.py` | Detects running and full-screen games |
 | `filefinder.py` | Finds and opens files by name |
 | `timerpanel.py` | The timer panel in the corner (HUD or nixie style) |

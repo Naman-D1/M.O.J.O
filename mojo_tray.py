@@ -2,8 +2,11 @@
 Mojo in the system tray: starts with Windows, runs hidden (no terminal window), controlled from the tray icon.
 
     python mojo_tray.py                 # start it now (an orange dot appears in the tray, near the clock)
-    right-click the dot  ->  Pause / Resume / Restart / Colour / Shape / Follow-up listening / Open log /
-                             Start with Windows / Quit
+    right-click the dot  ->  Pause / Resume / Restart / Personality / Colour / Shape / Follow-up listening /
+                             Open log / Start with Windows / Quit
+
+Personality switches between Mojo, Bella and any you add (see personality.py): name, wake word, voice, look and way of talking.
+Each personality keeps its own shape and colours.
 
 Pause stops Mojo completely (microphone and GPU are released); Resume brings him back.
 Game mode still works by itself when running: Mojo sleeps while you play and wakes when you stop.
@@ -26,6 +29,8 @@ from PySide6.QtCore import QLockFile, QTimer, QDir
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+import personality
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(HERE, "mojo.log")
 ARGS = os.environ.get("MOJO_ARGS", "--listen --face").split()
@@ -34,7 +39,28 @@ RUN_NAME = "Mojo"
 SETTINGS = os.path.join(HERE, "mojo_settings.json")  # choices made in this menu; ball.py and jarvis.py read it
 FOLLOWUP_SECONDS = 3
 STATES = [("listening", "Listening"), ("thinking", "Thinking"), ("speaking", "Speaking"), ("idle", "Idle")]
-SHAPE_NAMES = {"ball": "Ball", "hologram": "Hologram ball", "crystal": "Crystal", "dodecahedron": "Dodecahedron"}
+SHAPE_NAMES = {"ball": "Ball", "hologram": "Hologram ball", "crystal": "Crystal", "dodecahedron": "Dodecahedron",
+               "gem": "Gem", "constellation": "Constellation"}
+
+
+def current_personality():
+    key = load_settings().get("personality") or personality.DEFAULT
+    return key if key in personality.PERSONALITIES else personality.DEFAULT
+
+
+def switch_look(d, new):
+    """Remember the outgoing personality's shape and colours, and put the incoming one's in place."""
+    old = d.get("personality") or personality.DEFAULT
+    looks = d.get("looks") if isinstance(d.get("looks"), dict) else {}
+    looks[old] = {k: d[k] for k in ("shape", "colors") if d.get(k)}
+    saved = looks.get(new) or personality.PERSONALITIES[new].get("look") or {}
+    for k in ("shape", "colors"):
+        if saved.get(k):
+            d[k] = saved[k]
+        else:
+            d.pop(k, None)   # back to ball.py's own default
+    d["looks"], d["personality"] = looks, new
+    return d
 
 
 def ball_shape():
@@ -152,16 +178,26 @@ class Tray:
     def __init__(self, app, boot):
         self.app, self.proc, self.paused, self.crashes, self.started_at = app, None, False, 0, 0.0
         self.waiting_for_ollama = boot  # at Windows start, Ollama may still be loading: wait for it
-        self.icon_on = make_icon(QColor(255, 150, 20))
         self.icon_off = make_icon(QColor(110, 110, 110))
+        self.set_persona_icon()
         self.tray = QSystemTrayIcon(self.icon_off, app)
         menu = QMenu()
-        self.status = QAction("Mojo: starting...")
+        self.status = QAction(f"{self.label()}: starting...")
         self.status.setEnabled(False)
         self.toggle = QAction("Pause Mojo")
         self.toggle.triggered.connect(self.on_toggle)
         restart = QAction("Restart")
         restart.triggered.connect(self.restart)
+        self.persona_menu = QMenu("Personality")
+        self.persona_group = QActionGroup(self.persona_menu)
+        self.persona_group.setExclusive(True)
+        for key, p in personality.PERSONALITIES.items():
+            a = self.persona_menu.addAction(p.get("label", key.capitalize()))
+            a.setCheckable(True)
+            a.setData(key)
+            a.setChecked(key == current_personality())
+            self.persona_group.addAction(a)
+        self.persona_group.triggered.connect(self.on_personality)
         self.shapes = QMenu("Shape")
         self.shape_group = QActionGroup(self.shapes)
         self.shape_group.setExclusive(True)
@@ -203,7 +239,8 @@ class Tray:
         self.auto.toggled.connect(self.on_auto)
         quit_ = QAction("Quit Mojo")
         quit_.triggered.connect(self.quit)
-        for a in (self.status, None, self.toggle, restart, None, self.colors, self.shapes, self.follow, None, log, self.auto, None, quit_):
+        for a in (self.status, None, self.toggle, restart, None, self.persona_menu, self.colors, self.shapes, self.follow,
+                  None, log, self.auto, None, quit_):
             if a is None:
                 menu.addSeparator()
             elif isinstance(a, QMenu):
@@ -213,7 +250,7 @@ class Tray:
         self.keep = (restart, log, quit_)  # hold on to these, or Qt drops them from the menu
         self.menu = menu
         self.tray.setContextMenu(menu)
-        self.tray.setToolTip("Mojo")
+        self.tray.setToolTip(self.label())
         self.tray.show()
         self.timer = QTimer()
         self.timer.timeout.connect(self.poll)
@@ -257,7 +294,7 @@ class Tray:
             if ollama_up() or time.time() - self.waited_since > 180:
                 self.waiting_for_ollama = False
             else:
-                self.show("Mojo: waiting for Ollama...", off=True)
+                self.show(f"{self.label()}: waiting for Ollama...", off=True)
                 return
         if self.proc is None or self.proc.poll() is not None:
             if self.proc is not None:  # it died by itself
@@ -266,12 +303,12 @@ class Tray:
                     self.paused = True
                     self.proc = None
                     self.toggle.setText("Resume Mojo")
-                    self.show("Mojo: stopped (kept crashing - see log)", off=True)
+                    self.show(f"{self.label()}: stopped (kept crashing - see log)", off=True)
                     self.tray.showMessage("Mojo", "Mojo keeps crashing on start. Right-click the tray icon > Open log.",
                                           QSystemTrayIcon.Warning, 8000)
                     return
             self.start()
-        self.show("Mojo: running", off=False)
+        self.show(f"{self.label()}: running", off=False)
 
     def show(self, text, off):
         self.status.setText(text)
@@ -288,7 +325,7 @@ class Tray:
             self.paused = True
             self.stop()
             self.toggle.setText("Resume Mojo")
-            self.show("Mojo: paused", off=True)
+            self.show(f"{self.label()}: paused", off=True)
 
     def restart(self):
         self.paused, self.crashes = False, 0
@@ -312,6 +349,31 @@ class Tray:
         for st, _ in STATES:  # keep the ticks in the other submenus in step
             for a in self.color_groups[st].actions():
                 a.setChecked(a.data()[1] == colors.get(st))
+
+    def label(self):
+        return personality.PERSONALITIES[current_personality()].get("label", "Mojo")
+
+    def set_persona_icon(self):
+        self.icon_on = make_icon(QColor(*personality.PERSONALITIES[current_personality()].get("icon", (255, 150, 20))))
+
+    def on_personality(self, action):
+        new = action.data()
+        if new == current_personality():
+            return
+        try:
+            save_settings(switch_look(load_settings(), new))
+        except OSError as e:
+            self.tray.showMessage("Mojo", f"Couldn't switch personality: {e}", QSystemTrayIcon.Warning, 6000)
+            return
+        _, shape_now = ball_shape()  # keep the Shape and Colour ticks in step with the new look
+        for a in self.shape_group.actions():
+            a.setChecked(a.data() == shape_now)
+        _, colors = ball_colors()
+        for st, _ in STATES:
+            for a in self.color_groups[st].actions():
+                a.setChecked(a.data()[1] == colors.get(st))
+        self.set_persona_icon()
+        self.restart()  # the new name, voice and lines take effect when the assistant starts again
 
     def on_shape(self, action):
         d = load_settings()
