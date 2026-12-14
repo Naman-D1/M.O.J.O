@@ -34,7 +34,7 @@ import webbrowser
 import requests
 
 import personality
-PERSONA = personality.apply()   # the personality picked in the tray (Mojo, Bella, ...): name, wake word, voice, lines
+PERSONA = personality.apply()   # the personality picked in the tray (Mojo, Poppy, ...): name, wake word, voice, lines
 NAME = os.environ.get("JARVIS_NAME", "Mojo")   # the assistant's name; also the default wake word
 os.environ.setdefault("JARVIS_WAKE", NAME.lower())
 OLLAMA_URL = "http://localhost:11434/api/chat"

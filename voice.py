@@ -233,7 +233,7 @@ FOLLOWUP_SECONDS = float(os.environ.get("JARVIS_FOLLOWUP", "0"))
 FOLLOWUP_ALWAYS = bool(os.environ.get("JARVIS_FOLLOWUP_ALWAYS"))
 WAKE_MATCH = float(os.environ.get("JARVIS_WAKE_MATCH", "0.8"))  # 1.0 = exact name only
 SHOW_HEARD = bool(os.environ.get("JARVIS_SHOW_HEARD"))          # print what it heard but ignored
-# Optional spelling hint for the speech model (e.g. JARVIS_WAKE_HINT="Bella."). Off by default: the model tends to
+# Optional spelling hint for the speech model (e.g. JARVIS_WAKE_HINT="Poppy."). Off by default: the model tends to
 # copy the hint onto ordinary speech, which wakes the assistant by mistake. A list of likely mishearings in
 # JARVIS_WAKE works better.
 WAKE_HINT = os.environ.get("JARVIS_WAKE_HINT", "").strip()

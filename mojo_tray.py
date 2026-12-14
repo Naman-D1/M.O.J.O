@@ -5,7 +5,7 @@ Mojo in the system tray: starts with Windows, runs hidden (no terminal window), 
     right-click the dot  ->  Pause / Resume / Restart / Personality / Colour / Shape / Follow-up listening /
                              Open log / Start with Windows / Quit
 
-Personality switches between Mojo, Bella and any you add (see personality.py): name, wake word, voice, look and way of talking.
+Personality switches between Mojo, Poppy and any you add (see personality.py): name, wake word, voice, look and way of talking.
 Each personality keeps its own shape and colours.
 
 Pause stops Mojo completely (microphone and GPU are released); Resume brings him back.

@@ -61,7 +61,7 @@ STATE_COLOR = {
 #    "hologram" = the generated ball of light streaks
 #    "crystal"  = a six-sided crystal with hexagonal rings; only its inner crystal swells when he speaks
 #    "dodecahedron" = twelve five-sided faces with soft edges and hexagonal rings; behaves like the crystal
-#    "constellation" = a network globe with twinkling nodes and side discs that act like ears (Bella's look):
+#    "constellation" = a network globe with twinkling nodes and side discs that act like ears (Poppy's look):
 #                 hops, head tilts, little tricks when idle, sparkles
 #    "gem"      = a tall five-sided bipyramid in crisp lines, a smaller one turning inside, a neural network
 #                 around its core, a scan plane and HUD rings; voice bars rise around it while he speaks
@@ -821,7 +821,7 @@ class GemRenderer(Renderer):
                           tint, tint_amt, haze=0.06)
 
 
-# ---------------------------------------------------------------- the constellation (Bella's look)
+# ---------------------------------------------------------------- the constellation (Poppy's look)
 _TAU = 2 * math.pi
 
 

@@ -17,7 +17,7 @@ Say **"Mojo"** and ask for something.
 | **Files** | "Find my CN report", "open the latest invoice pdf", "show my resume in its folder" |
 | **Web** | Searches the web and answers from live results, opens links and Google searches |
 | **Media** | Plays YouTube, or real Spotify playback with Premium; pause, skip, go back |
-| **Personalities** | Switch from the tray: **Mojo**, the calm butler, or **Bella**, cheeky and bubbly, with her own voice, lines and look. Add your own |
+| **Personalities** | Switch from the tray: **Mojo**, the calm butler, or **Poppy**, cheeky and bubbly, with her own voice, lines and look. Add your own |
 | **Everyday** | Timers on a glowing HUD clock in the corner (pause, resume, a soft chime when done), volume control ("turn it down", "volume to 30", "mute"), exact maths ("what is 1280 times 720"), puts the PC to sleep, calls the cat |
 | **Screen** | "Summarise this page": reads your screen with the model's vision or OCR, only when asked |
 | **Code** | Writes code into real files (`.py`, `.cpp`, ...) and opens them in your editor |
@@ -87,17 +87,18 @@ they can still ask you to save.
 
 ## Personalities
 
-Right-click the tray icon, then **Personality**. Switching restarts the assistant as someone else:
+Right-click the tray icon, then **Personality**. Switching restarts the assistant as someone else. Mojo is *My Own
+Jarvis, Obviously*; **POPPY** is his bubbly counterpart, *Personal Overly Peppy Pal, Yay*.
 
-| | Mojo | Bella |
+| | Mojo | Poppy |
 |---|---|---|
-| Say | "Mojo, ..." | "Bella, ..." |
+| Say | "Mojo, ..." | "Poppy, ..." |
 | Voice | Calm British male (`bm_daniel`) | Bright American female (`af_bella`) |
 | Way of talking | Polished butler, "sir" and "boss" | Cheeky and bubbly: "Ta-da! Spotify is open!" |
 | Look | Your choice of shape and colours | A crimson constellation globe whose side discs act like ears: hops, head tilts, little tricks when idle |
 
 Each personality keeps its own shape and colours. Everything about them is in `personality.py`; to add one, copy
-the `bella` entry. Personalities you keep to yourself can go in `personalities_local.py` (not tracked by git; see
+the `poppy` entry. Personalities you keep to yourself can go in `personalities_local.py` (not tracked by git; see
 the top of `personality.py`).
 
 **Custom voices (optional):** a personality can speak through an RVC v2 voice model exported to ONNX. Kokoro speaks
