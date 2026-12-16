@@ -238,6 +238,9 @@ SHOW_HEARD = bool(os.environ.get("JARVIS_SHOW_HEARD"))          # print what it 
 # JARVIS_WAKE works better.
 WAKE_HINT = os.environ.get("JARVIS_WAKE_HINT", "").strip()
 _FILLERS = {"hey", "hi", "okay", "ok", "yo", "hello"}
+# Mishearings of the name that are also ordinary phrases (e.g. Whisper may write an unusual name as "That's all"): they only
+# count as the name when a request follows ("that's all, pause my music"), never on their own.
+WAKE_IF_ASKED = [re.sub(r"[^a-z']", "", w.lower()) for w in os.environ.get("JARVIS_WAKE_IF_ASKED", "").split(",") if w.strip()]
 
 
 def split_wake(text: str):
@@ -256,6 +259,11 @@ def split_wake(text: str):
     for word, end in candidates:
         if any(difflib.SequenceMatcher(None, word, name).ratio() >= WAKE_MATCH for name in WAKE_WORDS):
             return True, text[end:].lstrip(" ,.!?:;-")
+    for word, end in candidates:
+        if word in WAKE_IF_ASKED:
+            rest = text[end:].lstrip(" ,.!?:;-")
+            if len(re.findall(r"[A-Za-z']+", rest)) >= 2 and not re.search(r"\b(thank|thanks|bye|goodbye|cheers)\b", rest, re.I):
+                return True, rest   # a real request follows (not just "...for today, thank you")
     return False, text
 
 

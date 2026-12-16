@@ -16,18 +16,19 @@ Say **"Mojo"** and ask for something.
 | **Apps and games** | Opens and closes Start Menu apps and Steam games; goes quiet and frees the GPU while you play |
 | **Files** | "Find my CN report", "open the latest invoice pdf", "show my resume in its folder" |
 | **Web** | Searches the web and answers from live results, opens links and Google searches |
-| **Media** | Plays YouTube, or real Spotify playback with Premium; pause, skip, go back |
+| **Media** | Plays YouTube and Spotify songs; pause, resume, skip and go back with the media keys (no setup), or real Spotify playback with Premium |
 | **Personalities** | Switch from the tray: **Mojo**, the calm butler, or **Poppy**, cheeky and bubbly, with her own voice, lines and look. Add your own |
 | **Everyday** | Timers on a glowing HUD clock in the corner (pause, resume, a soft chime when done), volume control ("turn it down", "volume to 30", "mute"), exact maths ("what is 1280 times 720"), puts the PC to sleep, calls the cat |
 | **Screen** | "Summarise this page": reads your screen with the model's vision or OCR, only when asked |
 | **Code** | Writes code into real files (`.py`, `.cpp`, ...) and opens them in your editor |
 | **Look** | A transparent hologram (ball, crystal, gem, constellation and more, in your colours) that appears only when you call |
+| **Mojo Mini** | `--mini` runs a lighter Mojo for laptops and PCs without a big graphics card: a 3.4 GB model, about 4 to 5 GB of memory in total, CPU-only if needed ([details](#mojo-mini-for-smaller-machines)) |
 | **Always on** | System tray launcher that can start with Windows and loads the model onto the GPU at boot |
 
 ## Quick start
 
 You need Windows 10/11, a microphone and speakers, about 10 GB of free disk, and a GPU with around 12 GB of VRAM
-(a smaller one works with a smaller model). Use **Python 3.12**, not a newer one: newer versions have no packages
+(on a smaller machine, use [Mojo Mini](#mojo-mini-for-smaller-machines)). Use **Python 3.12**, not a newer one: newer versions have no packages
 for `onnxruntime` and `kokoro-onnx`, and `av` fails to build.
 
 **1. Get the code and install the packages**
@@ -108,6 +109,30 @@ in that personality's settings. The other `JARVIS_RVC_*` settings (pitch, expres
 are described at the top of `rvc_voice.py`. It runs on the CPU, or on the GPU with `onnxruntime-directml` or
 `onnxruntime-gpu` installed instead of `onnxruntime`. Only use voice models you have the rights to.
 
+## Mojo Mini (for smaller machines)
+
+A lighter Mojo for a laptop or a PC without a big graphics card: about **4 to 5 GB of memory** in total instead of
+about 12 GB of VRAM. Start it with `--mini` (or set `JARVIS_MINI=1`):
+```
+ollama pull qwen3.5:4b
+python jarvis.py --listen --mini
+```
+| | Full Mojo | Mojo Mini |
+|---|---|---|
+| Model | gemma4:12b (about 8 GB) | qwen3.5:4b (about 3.4 GB) |
+| Instructions + tools sent with every request | about 3,500 tokens | about 1,300 tokens |
+| Context | 8192 | 4096 |
+| Thinking | on for hard questions | off |
+| Speech recognition | small.en | base.en |
+| Ball | medium | low |
+| Converted (RVC) voices | yes | off |
+
+Mini keeps the everyday tools: open and close apps, play music and videos, pause and skip, volume, timers, maths,
+web answers, Google search and sleep. It leaves out writing code, reading pages or the screen, and finding files;
+those need the bigger model. Every setting above can still be changed on its own (for example
+`JARVIS_MODEL=gemma4:e4b`), and `JARVIS_NUM_GPU=0` runs the model on the CPU only. Without a graphics card, expect
+a few seconds per answer.
+
 ## Make it yours
 
 Settings are environment variables. In PowerShell `$env:NAME="value"` lasts for that window; use `setx NAME "value"`
@@ -118,7 +143,7 @@ to keep it, then restart Mojo from the tray. `MOJO_ARGS` sets what the tray star
 |---|---|
 | Name and wake word | `JARVIS_NAME`, `JARVIS_WAKE` (extra spellings), `JARVIS_WAKE_MATCH` (1.0 = exact, lower = looser) |
 | What he calls you | `JARVIS_ADDRESS="sir,sir,boss"` |
-| Model | `JARVIS_MODEL`, `JARVIS_CTX` (default 16384), `JARVIS_KEEP_ALIVE` (default -1 = stay on the GPU) |
+| Model | `JARVIS_MODEL`, `JARVIS_CTX` (default 8192; old exchanges are dropped to fit), `JARVIS_NUM_GPU` (0 = run the model on the CPU only), `JARVIS_KEEP_ALIVE` (default -1 = stay on the GPU) |
 | Thinking | `JARVIS_THINK`: `auto` (default: only for hard questions), `0` never, `1` always |
 | Voice | `JARVIS_VOICE` (`bm_daniel`, `bf_emma`, `am_adam`, ...), `JARVIS_VOICE_SPEED` (default 0.92), `JARVIS_HINDI_VOICE` (personalities set their own) |
 | Microphone | `JARVIS_MIC_SENSITIVITY` (default 1.6; raise it if he misses quiet speech), `JARVIS_MIC_GAIN`, `JARVIS_SILENCE` |
@@ -138,7 +163,8 @@ and the canned lines (`OPENED`, `CLOSED`, `WAKE_ACKS`, `GOODBYES`, ...) are his 
 
 ## Optional: real Spotify playback (needs Premium)
 
-Without this, "play X on Spotify" opens a search. With it, he starts the song and pause, next and back work.
+Without this, "play X on Spotify" finds the song on the web, and pause, resume, next and back press your keyboard's
+media keys (works with the Spotify app). With it, he starts the song directly in Spotify.
 
 1. In the [Spotify developer dashboard](https://developer.spotify.com/dashboard) create an app with the Redirect
    URI exactly `http://127.0.0.1:8888/callback` and the *Web API* ticked.

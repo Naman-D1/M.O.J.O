@@ -35,11 +35,32 @@ import requests
 
 import personality
 PERSONA = personality.apply()   # the personality picked in the tray (Mojo, Poppy, ...): name, wake word, voice, lines
+# ---- Mojo Mini: for small machines (a laptop without a big graphics card). Turn on with --mini or JARVIS_MINI=1.
+# A small model (about 3.4 GB), short instructions, only the everyday tools, the light speech model and the
+# light ball. Any of these can still be changed with its own setting.
+MINI = "--mini" in sys.argv or os.environ.get("JARVIS_MINI", "").lower() in ("1", "true", "yes", "on")
+if MINI:
+    os.environ["JARVIS_RVC"] = "off"   # converted voices are too heavy here
+    for _k, _v in (("JARVIS_MODEL", "qwen3.5:4b"), ("JARVIS_CTX", "4096"), ("JARVIS_THINK", "0"),
+                   ("JARVIS_STT_MODEL", "base.en"), ("JARVIS_BALL_QUALITY", "low")):
+        os.environ.setdefault(_k, _v)
 NAME = os.environ.get("JARVIS_NAME", "Mojo")   # the assistant's name; also the default wake word
 os.environ.setdefault("JARVIS_WAKE", NAME.lower())
 OLLAMA_URL = "http://localhost:11434/api/chat"
 MODEL = os.environ.get("JARVIS_MODEL", "gemma4:12b")
-NUM_CTX = int(os.environ.get("JARVIS_CTX", "16384"))  # Ollama's default context is too small for tool use
+NUM_CTX = int(os.environ.get("JARVIS_CTX", "8192"))  # room for instructions, tools and the recent conversation;
+# more costs GPU memory (16384 takes about 1 GB more). Old exchanges are dropped to fit (see _trim_history)
+_ng = os.environ.get("JARVIS_NUM_GPU", "").strip()
+NUM_GPU = int(_ng) if _ng.isdigit() else None   # how many of the model's layers go on the GPU (0 = none); unset = Ollama decides
+
+
+def _model_options():
+    """Ollama options shared by every request, so the model is never reloaded between kinds of request."""
+    opts = {"num_ctx": NUM_CTX}
+    if NUM_GPU is not None:
+        opts["num_gpu"] = NUM_GPU
+    return opts
+
 KEEP_ALIVE = os.environ.get("JARVIS_KEEP_ALIVE", "-1")
 KEEP_ALIVE = int(KEEP_ALIVE) if KEEP_ALIVE.lstrip("-").isdigit() else KEEP_ALIVE  # -1 = keep the model in VRAM until Ollama quits (games still free it)
 TIMING = os.environ.get("JARVIS_TIMING", "1") != "0"   # print where the time goes (JARVIS_TIMING=0 hides it)
@@ -114,6 +135,20 @@ SYSTEM_PROMPT = (
 )
 if NAME.lower() == "mojo":
     SYSTEM_PROMPT += ' Your name stands for "My Own Jarvis, Obviously"; mention that only if someone asks.'
+if MINI:   # a small model does better with short, plain instructions
+    SYSTEM_PROMPT = (
+        f"You are {NAME}, a voice assistant running privately on this computer. "
+        + PERSONA.get("prompt", "Personality: a calm, polished AI butler. Call the user 'sir' or 'boss' now and then, "
+                      "with a dry remark once in a while. ")
+        + "Everything you say is spoken aloud: one or two short sentences, no lists, emoji, markdown or web addresses. "
+        "When the user thanks you or says they are done, answer in a few words without a question. "
+        "Use a tool whenever the user asks you to: open or close an app or game, play a song or video, pause, resume "
+        "or skip music, change the volume, set or cancel a timer, search the web, or put the computer to sleep. "
+        "For any maths, always use calculate. Pass names exactly as the user said them. "
+        "Answer other questions yourself, briefly, and say so if you don't know."
+    )
+    if NAME.lower() == "mojo":
+        SYSTEM_PROMPT += ' Your name stands for "My Own Jarvis, Obviously".'
 SYSTEM_PROMPT += f" Today's date is {datetime.date.today():%A, %d %B %Y}."
 
 # Allowlist: friendly name -> how to launch it and the process name used to close it (Windows).
@@ -436,7 +471,7 @@ def _keep_model(keep_alive):
     """Ask Ollama to unload the model (keep_alive=0) or load it and keep it ready."""
     try:
         requests.post(OLLAMA_URL.replace("/api/chat", "/api/generate"),
-                      json={"model": MODEL, "keep_alive": keep_alive, "options": {"num_ctx": NUM_CTX}}, timeout=300)
+                      json={"model": MODEL, "keep_alive": keep_alive, "options": _model_options()}, timeout=300)
     except Exception:
         pass
 
@@ -966,14 +1001,36 @@ def play_media(query: str, where: str = "youtube") -> str:
     return f"Showing YouTube results for {query}."
 
 
+_MEDIA_KEYS = {"pause": (0xB3, "Paused."), "resume": (0xB3, "Resuming."),   # play/pause is one key
+               "next": (0xB0, "Skipping."), "previous": (0xB1, "Going back.")}
+
+
+def _media_key(action: str) -> str:
+    """Press the keyboard's media key: works with the Spotify app (and most players) without linking anything."""
+    action = str(action or "").strip().lower()
+    if action not in _MEDIA_KEYS:
+        return "I can pause, resume, skip or go back."
+    if os.name != "nt":
+        return "Media keys only work on Windows."
+    import ctypes
+    key, said = _MEDIA_KEYS[action]
+    presses = 2 if action == "previous" else 1   # the first press only restarts the current song
+    for i in range(presses):
+        ctypes.windll.user32.keybd_event(key, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(key, 0, 2, 0)
+        if i + 1 < presses:
+            time.sleep(0.15)
+    return said
+
+
 def spotify_control(action: str) -> str:
     try:
         import spotify
-        if not spotify.linked():
-            return "Spotify isn't linked to Mojo yet. The setup is in spotify.py."
-        return spotify.control(action)
+        if spotify.linked():
+            return spotify.control(action)
     except Exception as e:
-        return f"I couldn't do that on Spotify: {e}"
+        print(f"  [spotify_control] Spotify link failed, using the media keys: {e}")
+    return _media_key(action)   # not linked (or the link failed): press the media keys instead
 
 
 # ---------- read the screen ----------
@@ -1017,7 +1074,7 @@ def read_screen(focus: str = "") -> str:
                 ask += f" Focus on: {focus}."
             r = requests.post(OLLAMA_URL, json={"model": MODEL, "stream": False, "think": False,
                                                 "messages": [{"role": "user", "content": ask, "images": [base64.b64encode(buf.getvalue()).decode()]}],
-                                                "options": {"num_ctx": 8192}}, timeout=90)
+                                                "options": _model_options()}, timeout=90)  # same as chats: no reload
             txt = (r.json().get("message", {}).get("content") or "").strip()
             if txt:
                 return "What is on the screen: " + txt[:5000]
@@ -1354,6 +1411,11 @@ TOOL_SCHEMAS = [
         },
     },
 ]
+# Mojo Mini keeps the everyday tools; writing code, reading pages or the screen and finding files need a bigger model
+MINI_TOOLS = {"open_app", "close_app", "play_media", "spotify_control", "set_volume", "set_timer", "cancel_timers",
+              "calculate", "web_lookup", "open_google_search", "sleep_pc"}
+if MINI:
+    TOOL_SCHEMAS = [t for t in TOOL_SCHEMAS if t["function"]["name"] in MINI_TOOLS]
 
 
 # ---------- chat loop ----------
@@ -1616,7 +1678,7 @@ def _payload(messages, use_tools, stream, think=None):
         "messages": messages,
         "stream": stream,
         "keep_alive": KEEP_ALIVE,
-        "options": {"num_ctx": NUM_CTX},
+        "options": _model_options(),   # JARVIS_NUM_GPU=0: CPU only, as on a laptop without a graphics card
     }
     if use_tools:
         payload["tools"] = TOOL_SCHEMAS
@@ -1629,7 +1691,53 @@ def _payload(messages, use_tools, stream, think=None):
     return payload
 
 
+REPLY_ROOM = 1200   # tokens kept free for the model's answer
+_TOOLS_TOKENS = [None]
+
+
+def _tokens(text) -> int:
+    """A cautious token estimate (about 3 characters per token for English, JSON and code)."""
+    return len(text) // 3 + 4
+
+
+def _msg_tokens(m) -> int:
+    n = _tokens(m.get("content") or "")
+    if m.get("tool_calls"):
+        n += _tokens(json.dumps(m["tool_calls"]))
+    return n
+
+
+def _trim_history(messages, use_tools=True):
+    """Keep the conversation inside the model's context: drop the oldest exchanges first.
+
+    The system instructions (messages[0]) and the current request (the last user message and what follows it) are
+    always kept. Whole exchanges go, so a tool result is never left without the request that asked for it."""
+    if len(messages) < 3:
+        return 0
+    if _TOOLS_TOKENS[0] is None:
+        _TOOLS_TOKENS[0] = _tokens(json.dumps(TOOL_SCHEMAS))
+    budget = NUM_CTX - REPLY_ROOM - (_TOOLS_TOKENS[0] if use_tools else 0) - _msg_tokens(messages[0])
+    last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=len(messages) - 1)
+    total = sum(_msg_tokens(m) for m in messages[1:])
+    cut = 1
+    while total > budget and cut < last_user:
+        total -= _msg_tokens(messages[cut])
+        cut += 1
+        while cut < last_user and messages[cut].get("role") != "user":   # finish dropping that whole exchange
+            total -= _msg_tokens(messages[cut])
+            cut += 1
+    if cut > 1:
+        del messages[1:cut]   # in place: CONVO points at this same list
+        print(f"  [memory] forgot {cut - 1} old message(s) to stay within the model's context")
+    if total > budget:   # the current request alone is too big (a huge tool result): shorten its tool results
+        for m in messages[1:]:
+            if m.get("role") == "tool" and len(m.get("content") or "") > 3000:
+                m["content"] = m["content"][:3000] + " [...]"
+    return cut - 1
+
+
 def chat(messages, use_tools=True, think=None):
+    _trim_history(messages, use_tools)
     r = requests.post(OLLAMA_URL, json=_payload(messages, use_tools, False, think), timeout=300)
     r.raise_for_status()
     return r.json()["message"]
@@ -1640,6 +1748,7 @@ def chat_stream(messages, use_tools=True, on_text=None, think=None):
 
     on_text, if given, also receives each piece of text (used to speak while writing).
     Returns (message, streamed) where streamed says whether any text was printed."""
+    _trim_history(messages, use_tools)
     text, calls, started, think_chars = "", [], False, 0
     t_start = time.time()
     with requests.post(OLLAMA_URL, json=_payload(messages, use_tools, True, think), stream=True, timeout=300) as r:

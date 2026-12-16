@@ -683,6 +683,10 @@ class GemRenderer(Renderer):
         scale = scale / (1 + 0.32 * level)   # the stone keeps its size; the core and the voice bars carry his voice
         dt, self.last_t = min(0.2, max(0.0, t - self.last_t)), t
         self.ring_clock += dt * (1.0 + 1.8 * mix + 2.5 * level)
+        busy_now = 1.0 + 1.6 * mix + 1.2 * level
+        # moving parts advance by small steps, so a change of speed (thinking, speaking) never makes them jump
+        self.flow_clock = getattr(self, "flow_clock", 0.0) + dt * busy_now
+        self.scan_clock = getattr(self, "scan_clock", 0.0) + dt * (0.30 + 0.45 * mix)
         rc = self.ring_clock
         busy = 1.0 + 1.6 * mix + 1.2 * level
         view = _rot_x(0.36 + 0.08 * math.sin(t * 0.31))
@@ -692,7 +696,7 @@ class GemRenderer(Renderer):
 
         # --- the scan plane: sweeps down through the stone (faster while he thinks)
         span = 2 * self.TOP + 0.3
-        scan = self.TOP + 0.15 - ((t * (0.30 + 0.45 * mix)) % 1.0) * span
+        scan = self.TOP + 0.15 - (self.scan_clock % 1.0) * span
 
         def scan_boost(y):
             return np.exp(-((y - scan) / 0.035) ** 2)
@@ -703,7 +707,7 @@ class GemRenderer(Renderer):
         body_h.append(np.full(len(self.f_p), 0.80, dtype=np.float32))
         # streaks gliding along the edges
         KS = 18
-        s = (self.s_pos + self.s_om * t * busy)[:, None] + (np.arange(KS) / (KS - 1) - 0.5)[None, :] * self.s_len[:, None]
+        s = (self.s_pos + self.s_om * self.flow_clock)[:, None] + (np.arange(KS) / (KS - 1) - 0.5)[None, :] * self.s_len[:, None]
         s = np.mod(s, 1.0)
         a, b = self.E0[self.s_e], self.E1[self.s_e]
         P = a[:, None, :] + (b - a)[:, None, :] * s[..., None]
@@ -729,7 +733,7 @@ class GemRenderer(Renderer):
         blink = 0.35 + 0.65 * (0.5 + 0.5 * np.sin(t * 2.4 + self.n_ph)) ** 3
         body_p.append(np.repeat(self.nodes, 4, axis=0)); body_w.append(np.repeat(0.16 * blink * 1.5 * (1 + 0.8 * level), 4).astype(np.float32))
         body_h.append(np.full(len(self.nodes) * 4, 0.95, dtype=np.float32))
-        f = np.mod(self.p_ph + self.p_om * t * busy, 1.0)[:, None] + (np.arange(K) / (K - 1) - 1.0)[None, :] * 0.10
+        f = np.mod(self.p_ph + self.p_om * self.flow_clock, 1.0)[:, None] + (np.arange(K) / (K - 1) - 1.0)[None, :] * 0.10
         f = np.clip(f, 0, 1)
         la, lb = self.l_a[self.p_link], self.l_b[self.p_link]
         P = la[:, None, :] + (lb - la)[:, None, :] * f[..., None]
@@ -940,6 +944,11 @@ class ConstellationRenderer(_PlayBase):
         self.idle_since = 0.0
         self.pops = []            # (born, direction, speed)
         self.prev_level = 0.0
+        # moving parts advance by small steps, so speed changes (thinking, speaking) never make them jump
+        self.tw_clock = 0.0       # node twinkle
+        self.sp_clock = 0.0       # orbiting sparkles
+        self.ear_orbit = 0.0      # how far the ears have circled while thinking
+        self.orbit_w = 0.0        # 0 = ears at the sides, 1 = circling
 
     def render(self, t, spin, scale=1.0, level=0.0, mix=0.0, fade=1.0, shock=0.0, tint=None, tint_amt=0.0):
         dt = self.clock(t, mix, level)
@@ -1015,7 +1024,8 @@ class ConstellationRenderer(_PlayBase):
         self.add(self.caps @ Rm.T + lift, 0.06, 0.85, out)
         # constellation links (faint) and twinkling nodes (flash with the voice)
         self.add(self.link_pts @ Rm.T + lift, self.link_w * (1 + 0.8 * mix), 0.8, out)
-        tw = (0.5 + 0.5 * np.sin(t * (2.5 + 5 * level) + self.n_ph)) ** 3
+        self.tw_clock += dt * (2.5 + 5 * level)
+        tw = (0.5 + 0.5 * np.sin(self.tw_clock + self.n_ph)) ** 3
         flash = 1 + 2.5 * level * (np.sin(t * 13 + self.n_ph * 3) > 0.6)
         np_ = self.nodes @ Rm.T + lift
         front = 0.55 + 0.45 * (np_[:, 2] < 0)   # nodes on the far side a little dimmer
@@ -1040,14 +1050,21 @@ class ConstellationRenderer(_PlayBase):
 
         # ring discs on the sides ("ears"): perk up and forward when listening, droop when bored, spin around her
         # while thinking, wiggle and pulse like speakers while talking
-        orbit = (t * 2.2) if mix > 0.3 else 0.0
+        # thinking: the ears spin up into circling her; afterwards they glide back to their place at the sides
+        self.orbit_w += ((1.0 if mix > 0.5 else 0.0) - self.orbit_w) * min(1.0, dt * 2.5)
+        if self.orbit_w > 0.05 and mix > 0.5:
+            self.ear_orbit += dt * 2.2 * self.orbit_w
+        else:
+            home = round(self.ear_orbit / math.pi) * math.pi   # the nearest resting spot (the two ears look alike)
+            self.ear_orbit += (home - self.ear_orbit) * min(1.0, dt * 3.0)
+        orbit = self.ear_orbit
         for side in (-1, 1):
             up = 0.10 * self.ear                                  # perked ears sit higher, droopy ones lower
             lean = 0.35 * self.ear * side                         # perked: turned a little toward you
             wig = 0.18 * level * math.sin(t * 14 + side)          # wiggle while talking
             Md = view @ _rot_y(math.pi / 2 + lean) @ _rot_x(wig) @ _rot_z(-0.5 * min(0.0, self.ear) * side)
             ang = math.atan2(up, 1.0) * side + orbit
-            cx, cy = side * math.cos(ang) * (R + 0.04), math.sin(ang) * (R + 0.04) * side + (up if not orbit else 0)
+            cx, cy = side * math.cos(ang) * (R + 0.04), math.sin(ang) * (R + 0.04) * side + up * (1 - self.orbit_w)
             for k, (r, base_w) in enumerate(((0.20, 0.16), (0.27, 0.10))):
                 pulse = 1 + 0.25 * level * (0.6 + 0.4 * math.sin(t * 11 + k))
                 c = _circ(r * pulse, 200) @ Md.T
@@ -1077,10 +1094,11 @@ class ConstellationRenderer(_PlayBase):
 
         # sparkles orbiting with short trails
         sp = 1 + 1.2 * mix + 0.6 * level
+        self.sp_clock += dt * sp
         for r, tilt, ph, dirn in self.orbits:
             M = view @ _rot_z(tilt) @ _rot_x(0.35)
-            a = t * 0.9 * sp * dirn + ph
-            ta = a - dirn * np.linspace(0.7, 0, 34)
+            a = self.sp_clock * 0.9 * dirn + ph
+            ta = a - dirn * np.linspace(0.7, 0, 34) * min(sp, 1.6)
             tr = np.stack([np.cos(ta) * r, np.zeros(34), np.sin(ta) * r], 1) @ M.T
             self.add(tr + lift, np.linspace(0, 1, 34) ** 2 * 0.18, 0.92, out)
             head = tr[-1]
@@ -1453,16 +1471,16 @@ class Controller:
             self.want_level = 0.0
         self.level += (self.want_level - self.level) * min(1.0, dt * (16 if self.want_level > self.level else 7))
         self.mix += ((1.0 if self.look() == "thinking" else 0.0) - self.mix) * min(1.0, dt * 4.5)
+        self.listen_w = getattr(self, "listen_w", 0.0)
+        self.listen_w += ((1.0 if self.look() == "listening" else 0.0) - self.listen_w) * min(1.0, dt * 5.0)
         speed = 0.38 + 1.5 * self.mix + 0.8 * self.level
         self.spin += speed * dt
 
     def frame_args(self):
         scale = _ease_out_back(self.pop) * (1 + 0.32 * self.level)
         scale *= (0.80 + 0.20 * self.alpha)  # shrinks a little as it fades away
-        if self.state == "thinking":
-            scale *= 0.93 + 0.03 * math.sin(self.t * 3.2)
-        if self.look() == "listening":
-            scale *= 1.0 + LISTEN_PULSE * math.sin(self.t * 5.0)
+        scale *= 1.0 - self.mix * (0.07 - 0.03 * math.sin(self.t * 3.2))       # eases in and out with thinking
+        scale *= 1.0 + self.listen_w * LISTEN_PULSE * math.sin(self.t * 5.0)
         return dict(t=self.t, spin=self.spin, scale=scale, level=self.level, mix=self.mix,
                     fade=min(1.0, self.alpha * 1.15), shock=self.shock, tint=self.tint, tint_amt=self.tint_amt)
 
