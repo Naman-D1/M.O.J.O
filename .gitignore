@@ -11,3 +11,17 @@ mojo_settings.json
 sounds/
 Backups/
 personalities_local.py
+
+# models and audio never go in the repo, wherever they are
+*.onnx
+*.index
+*.pth
+*.bin
+*.wav
+*.mp3
+*.m4a
+# logs, secrets and sign-ins
+*.log
+.env*
+*token*.json
+*secret*
